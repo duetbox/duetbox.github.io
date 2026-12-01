@@ -1,0 +1,17 @@
+{
+	"rules": {
+		"songs": {
+			"$id": {
+				".read": true,
+				".write": "!data.exists() && $id.matches(/^[1-9][0-9]{6}$/)",
+				".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 1000000"
+			}
+		},
+		"users": {
+			"$uid": {
+				".read": "auth != null && auth.uid == $uid",
+				".write": "auth != null && auth.uid == $uid"
+			}
+		}
+	}
+}

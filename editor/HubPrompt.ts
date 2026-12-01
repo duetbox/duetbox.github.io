@@ -1,0 +1,606 @@
+// Copyright (c) 2012-2022 John Nesky and contributing authors, distributed under the MIT license, see accompanying the LICENSE.md file.
+
+// DuetBox: the song hub, where signed-in people keep their projects and templates (see Projects).
+
+import { HTML, SVG } from "imperative-html/dist/esm/elements-strict";
+import { Song } from "../synth/synth";
+import { ColorConfig, ChannelColors } from "./ColorConfig";
+import { SongDocument } from "./SongDocument";
+import { Prompt } from "./Prompt";
+import { setDefaultInstruments } from "./changes";
+import { AccountUser, getSignedInUser, prepareSignIn, signIn, signOut, wasSignedIn } from "./Account";
+import { FolderInfo, HubData, ProjectInfo, copyProject, createProject, loadHub, loadProjectSong, newId, renameProject, updateHub } from "./Projects";
+import { ProjectSession } from "./ProjectSession";
+
+const { button, div, h2, input, optgroup, option, p, select, span } = HTML;
+
+/** The section listing projects that aren't in a folder. */
+const looseSection: string = "";
+/** The section listing templates. Folder ids are letters and digits, so they can't be this. */
+const templatesSection: string = "*templates";
+/** Song titles are limited to this many characters, see ChangeSongTitle. */
+const maxTitleLength: number = 30;
+const maxFolderNameLength: number = 40;
+
+type Dragged = { kind: "project", project: ProjectInfo } | { kind: "folder", folder: FolderInfo };
+
+function describeError(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+function byOrder(a: { order: number }, b: { order: number }): number {
+	return a.order - b.order;
+}
+
+/** A tiny track editor: one row per channel, one cell per bar (see describeSong). */
+function drawThumbnail(grid: string): SVGSVGElement {
+	const separator: number = grid.indexOf(":");
+	const pitchRows: number = Number(grid.slice(0, separator)) | 0;
+	const rows: string[] = separator < 0 || separator == grid.length - 1 ? [] : grid.slice(separator + 1).split("/");
+	const columns: number = rows.length == 0 ? 1 : rows[0].length;
+	const thumbnail: SVGSVGElement = SVG.svg({ class: "hubThumbnail", viewBox: "0 0 " + (columns * 4) + " " + (Math.max(rows.length, 1) * 4), preserveAspectRatio: "none" });
+	for (let row: number = 0; row < rows.length; row++) {
+		const colors: ChannelColors = row < pitchRows
+			? ColorConfig.pitchChannels[row % ColorConfig.pitchChannels.length]
+			: ColorConfig.noiseChannels[(row - pitchRows) % ColorConfig.noiseChannels.length];
+		for (let column: number = 0; column < rows[row].length; column++) {
+			const hasNotes: boolean = rows[row].charAt(column) == "1";
+			thumbnail.appendChild(SVG.rect({ x: column * 4 + 0.5, y: row * 4 + 0.5, width: 3, height: 3, rx: 0.6, fill: hasNotes ? colors.primaryChannel : ColorConfig.uiWidgetBackground }));
+		}
+	}
+	return thumbnail;
+}
+
+export class HubPrompt implements Prompt {
+	private readonly _cancelButton: HTMLButtonElement = button({ class: "cancelButton" });
+	private readonly _body: HTMLDivElement = div({ class: "hubBody" });
+	public readonly container: HTMLDivElement = div({ class: "prompt noSelection hubPrompt" },
+		h2("Song Hub"),
+		this._body,
+		this._cancelButton,
+	);
+	private _closed: boolean = false;
+	private _user: AccountUser | null = null;
+	private _data: HubData | null = null;
+	private _section: string = looseSection;
+	private _dragged: Dragged | null = null;
+	/** Shown under the projects until the next action, e.g. when saving a change failed. */
+	private _error: string = "";
+
+	constructor(private readonly _doc: SongDocument, private readonly _session: ProjectSession) {
+		this._cancelButton.addEventListener("click", this._close);
+		this._start();
+	}
+
+	public cleanUp = (): void => {
+		this._closed = true;
+		this._cancelButton.removeEventListener("click", this._close);
+	}
+
+	private _close = (): void => {
+		this._doc.undo();
+	}
+
+	private async _start(): Promise<void> {
+		let user: AccountUser | null = this._session.user;
+		if (user == null && wasSignedIn()) {
+			this._showMessage("Signing in…");
+			try {
+				user = await getSignedInUser();
+			} catch (error) {
+				console.error(error);
+			}
+			if (this._closed) return;
+			this._session.setUser(user);
+		}
+		if (user == null) {
+			this._showSignIn("");
+		} else {
+			this._load(user);
+		}
+	}
+
+	private _showMessage(message: string): void {
+		this._body.replaceChildren(p({ class: "hubMessage" }, message));
+	}
+
+	private _showSignIn(error: string): void {
+		prepareSignIn();
+		const signInButton: HTMLButtonElement = button({ class: "hubSignInButton" }, "Sign in with Google");
+		signInButton.addEventListener("click", async () => {
+			signInButton.disabled = true;
+			let user: AccountUser;
+			try {
+				user = await signIn();
+			} catch (error) {
+				if (!this._closed) this._showSignIn(describeError(error));
+				return;
+			}
+			if (this._closed) return;
+			this._session.setUser(user);
+			this._load(user);
+		});
+		this._body.replaceChildren(div({ class: "hubSignIn" },
+			p("Sign in to keep your songs in one place. The hub saves your projects as you edit them, sorts them into folders, keeps templates to start new songs from, and can open a pinned project whenever you visit DuetBox."),
+			p({ class: "hubDim" }, "You don't need an account to make songs, share song links, or play duets."),
+			signInButton,
+			error == "" ? "" : p({ class: "hubError" }, error),
+		));
+		signInButton.focus();
+	}
+
+	private async _load(user: AccountUser): Promise<void> {
+		this._user = user;
+		if (this._data == null) this._showMessage("Loading your songs…");
+		try {
+			this._data = await loadHub(user);
+		} catch (error) {
+			if (this._closed) return;
+			const retryButton: HTMLButtonElement = button({ class: "hubSignInButton" }, "Try again");
+			retryButton.addEventListener("click", () => this._load(user));
+			this._body.replaceChildren(p({ class: "hubError" }, "Couldn't load your songs: " + describeError(error)), retryButton);
+			return;
+		}
+		if (this._closed) return;
+		if (this._section != looseSection && this._section != templatesSection && !this._data.folders.some((folder: FolderInfo) => folder.id == this._section)) {
+			this._section = looseSection;
+		}
+		this._render();
+	}
+
+	/** Reports a failed change and shows what's actually saved. */
+	private _fail(error: unknown): void {
+		console.error(error);
+		if (this._closed) return;
+		this._error = "That didn't work: " + describeError(error);
+		this._load(this._user!);
+	}
+
+	/** Shows a change that was already made to the hub data, and saves it. */
+	private async _save(updates: Record<string, unknown>): Promise<void> {
+		this._render();
+		try {
+			await updateHub(this._user!, updates);
+		} catch (error) {
+			this._fail(error);
+		}
+	}
+
+	private _sectionOf(project: ProjectInfo): string {
+		if (project.template) return templatesSection;
+		// A folder deleted on another device leaves its projects at the top level.
+		return this._data!.folders.some((folder: FolderInfo) => folder.id == project.folder) ? project.folder : looseSection;
+	}
+
+	private _projectsIn(section: string): ProjectInfo[] {
+		return this._data!.projects
+			.filter((project: ProjectInfo) => this._sectionOf(project) == section)
+			.sort((a: ProjectInfo, b: ProjectInfo) => a.order - b.order || b.updated - a.updated);
+	}
+
+	/** Moves a project into a section, after the projects already there. */
+	private _moveToSection(project: ProjectInfo, section: string): Promise<void> {
+		const others: ProjectInfo[] = this._projectsIn(section);
+		project.template = section == templatesSection;
+		project.folder = project.template ? "" : section;
+		project.order = others.length == 0 ? 0 : others[others.length - 1].order + 1;
+		const path: string = "projects/" + project.id + "/";
+		return this._save({ [path + "template"]: project.template, [path + "folder"]: project.folder, [path + "order"]: project.order });
+	}
+
+	/** Gives the projects in a list consecutive orders, returning the changes to save. */
+	private _renumber(projects: ProjectInfo[]): Record<string, unknown> {
+		const updates: Record<string, unknown> = {};
+		projects.forEach((project: ProjectInfo, order: number) => {
+			if (project.order == order) return;
+			project.order = order;
+			updates["projects/" + project.id + "/order"] = order;
+		});
+		return updates;
+	}
+
+	private _render(): void {
+		const data: HubData = this._data!;
+		const user: AccountUser = this._user!;
+
+		const signOutButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Sign out");
+		signOutButton.addEventListener("click", this._signOut);
+		const header: HTMLDivElement = div({ class: "hubHeader" },
+			span({ class: "hubDim" }, "Signed in as " + (user.displayName ?? user.email ?? "you")),
+			signOutButton,
+		);
+
+		const sidebar: HTMLDivElement = div({ class: "hubSidebar" }, this._sectionTab(looseSection, "Projects", null));
+		for (const folder of data.folders.slice().sort(byOrder)) {
+			sidebar.appendChild(this._sectionTab(folder.id, folder.name, folder));
+		}
+		sidebar.appendChild(this._sectionTab(templatesSection, "Templates", null));
+		const newFolderButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "+ New folder");
+		newFolderButton.addEventListener("click", this._createFolder);
+		sidebar.appendChild(newFolderButton);
+
+		const projects: ProjectInfo[] = this._projectsIn(this._section);
+		const grid: HTMLDivElement = div({ class: "hubGrid" });
+		for (const project of projects) grid.appendChild(this._card(project));
+		if (projects.length == 0) {
+			grid.appendChild(p({ class: "hubDim hubEmpty" }, this._section == templatesSection
+				? "No templates yet. Make one with New, or turn a project into a template from its menu."
+				: "Nothing here yet. Make a project with New, or drag one here from another section."));
+		}
+
+		this._body.replaceChildren(
+			header,
+			div({ class: "hubMain" }, sidebar, div({ class: "hubContent" }, this._toolbar(), grid)),
+			this._error == "" ? "" : p({ class: "hubError" }, this._error),
+		);
+		this._error = "";
+	}
+
+	private _toolbar(): HTMLDivElement {
+		const data: HubData = this._data!;
+		const inTemplates: boolean = this._section == templatesSection;
+		const folder: FolderInfo | undefined = data.folders.find((folder: FolderInfo) => folder.id == this._section);
+		const heading: HTMLSpanElement = span({ class: "hubSectionName" }, folder != undefined ? folder.name : inTemplates ? "Templates" : "Projects");
+		const toolbar: HTMLDivElement = div({ class: "hubToolbar" }, heading);
+
+		if (folder != undefined) {
+			const renameButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Rename");
+			const deleteButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Delete folder");
+			renameButton.addEventListener("click", () => this._renameFolder(folder, heading));
+			deleteButton.addEventListener("click", () => this._deleteFolder(folder));
+			toolbar.append(renameButton, deleteButton);
+		}
+
+		const templates: ProjectInfo[] = this._projectsIn(templatesSection);
+		const newMenu: HTMLSelectElement = select({ style: "width: 100%;" },
+			option({ selected: true, disabled: true, hidden: false }, inTemplates ? "+ New template" : "+ New project"),
+			option({ value: "blank" }, "Blank song"),
+			option({ value: "current" }, "Copy of the song in the editor"),
+			templates.length == 0 ? "" : optgroup({ label: "From a template" },
+				...templates.map((template: ProjectInfo) => option({ value: template.id }, template.title)),
+			),
+		);
+		newMenu.addEventListener("change", () => {
+			const choice: string = newMenu.value;
+			newMenu.selectedIndex = 0;
+			this._createProject(choice);
+		});
+		toolbar.appendChild(div({ class: "selectContainer menu hubNewMenu" }, newMenu));
+		return toolbar;
+	}
+
+	private _sectionTab(section: string, name: string, folder: FolderInfo | null): HTMLButtonElement {
+		const count: number = this._projectsIn(section).length;
+		const tab: HTMLButtonElement = button({ class: "hubTab" + (section == this._section ? " selected" : ""), title: name },
+			span({ class: "hubTabName" }, name),
+			span({ class: "hubDim" }, String(count)),
+		);
+		tab.addEventListener("click", () => {
+			this._section = section;
+			this._render();
+		});
+		if (folder != null) {
+			tab.draggable = true;
+			tab.addEventListener("dragstart", (event: DragEvent) => {
+				this._dragged = { kind: "folder", folder };
+				event.dataTransfer!.effectAllowed = "move";
+				event.dataTransfer!.setData("text/plain", folder.name);
+			});
+			tab.addEventListener("dragend", this._whenDragEnded);
+		}
+		tab.addEventListener("dragover", (event: DragEvent) => {
+			const dragged: Dragged | null = this._dragged;
+			if (dragged == null) return;
+			if (dragged.kind == "project" && this._sectionOf(dragged.project) == section) return;
+			// Folders can only be reordered among folders.
+			if (dragged.kind == "folder" && (folder == null || dragged.folder == folder)) return;
+			event.preventDefault();
+			tab.classList.add("dropTarget");
+		});
+		tab.addEventListener("dragleave", () => tab.classList.remove("dropTarget"));
+		tab.addEventListener("drop", (event: DragEvent) => {
+			event.preventDefault();
+			const dragged: Dragged | null = this._dragged;
+			this._dragged = null;
+			if (dragged == null) return;
+			if (dragged.kind == "project") {
+				this._error = "";
+				this._moveToSection(dragged.project, section);
+			} else if (folder != null) {
+				this._moveFolderBefore(dragged.folder, folder);
+			}
+		});
+		return tab;
+	}
+
+	private _whenDragEnded = (): void => {
+		this._dragged = null;
+		for (const element of Array.from(this._body.querySelectorAll(".dropTarget, .dropBefore, .dropAfter"))) {
+			element.classList.remove("dropTarget", "dropBefore", "dropAfter");
+		}
+	}
+
+	private _card(project: ProjectInfo): HTMLDivElement {
+		const data: HubData = this._data!;
+		const isOpen: boolean = this._session.active && this._session.projectId == project.id;
+		const isPinned: boolean = data.pinned == project.id;
+		const title: HTMLDivElement = div({ class: "hubCardTitle", title: project.title }, project.title);
+		const menu: HTMLSelectElement = select({ title: "More" },
+			option({ selected: true, disabled: true, hidden: false }, "⋯"),
+			project.template ? option({ value: "use" }, "New project from this") : "",
+			// The open project's title is in the editor, and gets saved from there.
+			isOpen ? option({ disabled: true }, "Rename it in the title box") : option({ value: "rename" }, "Rename"),
+			option({ value: "copy" }, "Make a copy"),
+			option({ value: "pin" }, isPinned ? "Unpin" : "Pin (open on visit)"),
+			option({ value: "template" }, project.template ? "Turn into project" : "Turn into template"),
+			option({ value: "delete" }, "Delete"),
+		);
+		const badges: HTMLSpanElement = span({ class: "hubBadges" });
+		if (isOpen) badges.appendChild(span({ class: "hubBadge" }, "Open"));
+		if (isPinned) badges.appendChild(span({ class: "hubBadge" }, "Pinned"));
+		const card: HTMLDivElement = div({ class: "hubCard" + (isOpen ? " open" : ""), draggable: "true", title: "Open " + project.title },
+			drawThumbnail(project.grid),
+			div({ class: "hubCardRow" }, title, div({ class: "selectContainer menu hubCardMenu" }, menu)),
+			div({ class: "hubCardRow hubDim" }, span(new Date(project.updated).toLocaleDateString()), badges),
+		);
+
+		menu.addEventListener("click", (event: Event) => event.stopPropagation());
+		menu.addEventListener("change", () => {
+			const action: string = menu.value;
+			menu.selectedIndex = 0;
+			this._error = "";
+			switch (action) {
+				case "use": this._createProject(project.id); break;
+				case "rename": this._renameProject(project, title, card); break;
+				case "copy": this._copyProject(project); break;
+				case "pin": this._togglePin(project); break;
+				case "template": this._moveToSection(project, project.template ? looseSection : templatesSection); break;
+				case "delete": this._deleteProject(project); break;
+			}
+		});
+		card.addEventListener("click", () => this._openProject(project));
+
+		card.addEventListener("dragstart", (event: DragEvent) => {
+			this._dragged = { kind: "project", project };
+			event.dataTransfer!.effectAllowed = "move";
+			event.dataTransfer!.setData("text/plain", project.title);
+			card.classList.add("dragging");
+		});
+		card.addEventListener("dragend", () => {
+			card.classList.remove("dragging");
+			this._whenDragEnded();
+		});
+		card.addEventListener("dragover", (event: DragEvent) => {
+			const dragged: Dragged | null = this._dragged;
+			if (dragged == null || dragged.kind != "project" || dragged.project == project) return;
+			event.preventDefault();
+			const after: boolean = this._dropsAfter(card, event);
+			card.classList.toggle("dropBefore", !after);
+			card.classList.toggle("dropAfter", after);
+		});
+		card.addEventListener("dragleave", () => card.classList.remove("dropBefore", "dropAfter"));
+		card.addEventListener("drop", (event: DragEvent) => {
+			event.preventDefault();
+			const dragged: Dragged | null = this._dragged;
+			this._dragged = null;
+			if (dragged == null || dragged.kind != "project" || dragged.project == project) return;
+			this._error = "";
+			this._moveProjectNextTo(dragged.project, project, this._dropsAfter(card, event));
+		});
+		return card;
+	}
+
+	/** Whether something dropped at the event's position goes after the card rather than before it. */
+	private _dropsAfter(card: HTMLElement, event: DragEvent): boolean {
+		const rect: DOMRect = card.getBoundingClientRect();
+		return event.clientX > rect.left + rect.width / 2;
+	}
+
+	private _moveProjectNextTo(moved: ProjectInfo, target: ProjectInfo, after: boolean): void {
+		const section: string = this._sectionOf(target);
+		const path: string = "projects/" + moved.id + "/";
+		const updates: Record<string, unknown> = {};
+		if (this._sectionOf(moved) != section) {
+			moved.template = target.template;
+			moved.folder = moved.template ? looseSection : section;
+			updates[path + "template"] = moved.template;
+			updates[path + "folder"] = moved.folder;
+		}
+		const projects: ProjectInfo[] = this._projectsIn(section).filter((project: ProjectInfo) => project != moved);
+		projects.splice(projects.indexOf(target) + (after ? 1 : 0), 0, moved);
+		this._save({ ...updates, ...this._renumber(projects) });
+	}
+
+	private _moveFolderBefore(moved: FolderInfo, target: FolderInfo): void {
+		const folders: FolderInfo[] = this._data!.folders.slice().sort(byOrder).filter((folder: FolderInfo) => folder != moved);
+		folders.splice(folders.indexOf(target), 0, moved);
+		const updates: Record<string, unknown> = {};
+		folders.forEach((folder: FolderInfo, order: number) => {
+			if (folder.order == order) return;
+			folder.order = order;
+			updates["folders/" + folder.id + "/order"] = order;
+		});
+		this._save(updates);
+	}
+
+	/** Replaces `element` with a text box to change a name. */
+	private _editName(element: HTMLElement, value: string, maxLength: number, card: HTMLElement | null, done: (name: string) => void): void {
+		const box: HTMLInputElement = input({ type: "text", class: "hubNameInput", value, maxlength: String(maxLength) });
+		// Otherwise selecting text would drag the card.
+		if (card != null) card.draggable = false;
+		element.replaceWith(box);
+		box.focus();
+		box.select();
+		let finished: boolean = false;
+		const finish = (save: boolean): void => {
+			if (finished) return;
+			finished = true;
+			const name: string = box.value.trim();
+			if (save && name != "" && name != value) {
+				done(name);
+			} else {
+				this._render();
+			}
+		};
+		// Keep typing from reaching the editor's shortcuts, and Escape from closing the hub.
+		box.addEventListener("keydown", (event: KeyboardEvent) => {
+			event.stopPropagation();
+			if (event.key == "Enter") finish(true);
+			if (event.key == "Escape") finish(false);
+		});
+		box.addEventListener("click", (event: Event) => event.stopPropagation());
+		box.addEventListener("blur", () => finish(true));
+	}
+
+	private _renameProject(project: ProjectInfo, title: HTMLElement, card: HTMLElement): void {
+		this._editName(title, project.title, maxTitleLength, card, async (name: string) => {
+			project.title = name;
+			this._render();
+			try {
+				await renameProject(this._user!, project, name);
+			} catch (error) {
+				this._fail(error);
+			}
+		});
+	}
+
+	private async _copyProject(project: ProjectInfo): Promise<void> {
+		const user: AccountUser = this._user!;
+		const section: string = this._sectionOf(project);
+		try {
+			// Include the latest edits if it's open.
+			if (this._session.projectId == project.id) await this._session.flush();
+			const copy: ProjectInfo = await copyProject(user, project, (project.title + " copy").slice(0, maxTitleLength), project.folder, project.order, project.template);
+			if (this._closed) return;
+			const projects: ProjectInfo[] = this._projectsIn(section);
+			projects.splice(projects.indexOf(project) + 1, 0, copy);
+			this._data!.projects.push(copy);
+			await this._save(this._renumber(projects));
+		} catch (error) {
+			this._fail(error);
+		}
+	}
+
+	private _togglePin(project: ProjectInfo): void {
+		const data: HubData = this._data!;
+		data.pinned = data.pinned == project.id ? null : project.id;
+		this._save({ pinned: data.pinned });
+	}
+
+	private async _deleteProject(project: ProjectInfo): Promise<void> {
+		if (!window.confirm("Delete \"" + project.title + "\"? This can't be undone.")) return;
+		const data: HubData = this._data!;
+		const updates: Record<string, unknown> = { ["projects/" + project.id]: null, ["songs/" + project.id]: null };
+		if (data.pinned == project.id) {
+			data.pinned = null;
+			updates.pinned = null;
+		}
+		// The song stays in the editor, but edits to it aren't saved anymore.
+		if (this._session.projectId == project.id) this._session.close();
+		data.projects = data.projects.filter((other: ProjectInfo) => other != project);
+		this._save(updates);
+	}
+
+	/** `choice` is "blank", "current" (the song in the editor), or a template's id. */
+	private async _createProject(choice: string): Promise<void> {
+		const user: AccountUser = this._user!;
+		const section: string = this._section;
+		const template: boolean = section == templatesSection;
+		const folder: string = template ? looseSection : section;
+		const projects: ProjectInfo[] = this._projectsIn(section);
+		// New projects go first.
+		const order: number = projects.length == 0 ? 0 : projects[0].order - 1;
+		this._error = "";
+		this._showMessage("Creating…");
+		try {
+			let project: ProjectInfo;
+			if (choice == "current") {
+				const song: string = this._doc.song.toBase64String();
+				project = await createProject(user, song, folder, order, template);
+				// Keep saving the song in the editor to its new project. Templates are only edited when opened.
+				if (!template) this._session.attach(project.id, song);
+			} else if (choice == "blank") {
+				const song: Song = new Song();
+				setDefaultInstruments(song);
+				song.scale = this._doc.prefs.defaultScale;
+				project = await createProject(user, song.toBase64String(), folder, order, template);
+			} else {
+				const source: ProjectInfo = this._data!.projects.find((project: ProjectInfo) => project.id == choice)!;
+				project = await copyProject(user, source, source.title, folder, order, template);
+			}
+			if (this._closed) return;
+			this._data!.projects.push(project);
+			if (choice == "current") {
+				this._render();
+			} else {
+				this._openProject(project);
+			}
+		} catch (error) {
+			this._fail(error);
+		}
+	}
+
+	private async _openProject(project: ProjectInfo): Promise<void> {
+		if (this._session.active && this._session.projectId == project.id) {
+			this._close();
+			return;
+		}
+		this._showMessage("Opening " + project.title + "…");
+		try {
+			// Finish saving the song being replaced.
+			await this._session.flush();
+			const song: string = await loadProjectSong(this._user!, project.id);
+			if (this._closed) return;
+			this._session.open(project.id, song);
+		} catch (error) {
+			this._fail(error);
+		}
+	}
+
+	private _createFolder = (): void => {
+		const data: HubData = this._data!;
+		const folder: FolderInfo = { id: newId(), name: "New folder", order: data.folders.reduce((max: number, folder: FolderInfo) => Math.max(max, folder.order + 1), 0) };
+		data.folders.push(folder);
+		this._section = folder.id;
+		this._error = "";
+		this._save({ ["folders/" + folder.id]: { name: folder.name, order: folder.order } });
+		this._renameFolder(folder, this._body.querySelector<HTMLElement>(".hubSectionName")!);
+	}
+
+	private _renameFolder(folder: FolderInfo, heading: HTMLElement): void {
+		this._editName(heading, folder.name, maxFolderNameLength, null, (name: string) => {
+			folder.name = name;
+			this._save({ ["folders/" + folder.id + "/name"]: name });
+		});
+	}
+
+	private _deleteFolder(folder: FolderInfo): void {
+		if (!window.confirm("Delete the folder \"" + folder.name + "\"? Its projects will move to Projects.")) return;
+		const data: HubData = this._data!;
+		const moved: ProjectInfo[] = this._projectsIn(folder.id);
+		const projects: ProjectInfo[] = this._projectsIn(looseSection).concat(moved);
+		const updates: Record<string, unknown> = { ["folders/" + folder.id]: null };
+		for (const project of moved) {
+			project.folder = looseSection;
+			updates["projects/" + project.id + "/folder"] = looseSection;
+		}
+		data.folders = data.folders.filter((other: FolderInfo) => other != folder);
+		this._section = looseSection;
+		this._save({ ...updates, ...this._renumber(projects) });
+	}
+
+	private _signOut = async (): Promise<void> => {
+		this._showMessage("Signing out…");
+		try {
+			await this._session.flush();
+			await signOut();
+		} catch (error) {
+			this._fail(error);
+			return;
+		}
+		this._session.setUser(null);
+		this._user = null;
+		this._data = null;
+		if (!this._closed) this._showSignIn("");
+	}
+}

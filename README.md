@@ -35,6 +35,39 @@ Only when two people change the very same thing at once does one of the changes 
 
 For a faster connection on those networks, open **Connection settings** in the Duet window and add a TURN server. You can also choose your own Nostr relays there; everyone in a room needs the same relays.
 
+## Song links
+
+The link button next to the song name creates a short link like `https://duetbox.github.io/?s=4815162` instead of a long song URL.
+The link saves a copy of the song as it is at that moment, so after editing the song you need to create a new link to share the changes (the first time you create a link, DuetBox explains this).
+
+Songs are saved in a [Firebase Realtime Database](https://firebase.google.com/docs/database) through its REST API, under a random 7-digit number.
+Nobody can change, delete, or list them; anyone can read a song by its number or add a new one.
+See [Firebase setup](#firebase-setup).
+
+## Song Hub
+
+You never need an account to make songs, share song links, or play duets. Signing in with Google adds the **Song Hub** (the button next to **Duet**):
+
+- **Projects** are saved automatically about 2 seconds after you stop editing; the hub button shows *Saving…*, *Saved*, or *Not saved*.
+  Loading a different song (a file, a link, a duet room) stops saving until you open a project again.
+- Make a project from a blank song, the song in the editor, or a template. Each card shows a mini pattern grid of the song (channels × bars, in the channel colors).
+- The **⋯** menu on a card renames, copies, deletes, pins, or turns a project into a template (or back).
+- **Folders** in the sidebar can be created, renamed, deleted (their projects move back to Projects), and reordered by dragging.
+  Drag a card onto another card to reorder it, or onto a folder, Projects, or Templates to move it.
+- **Pinned** project: when you visit DuetBox, it opens your pinned project. Without one, it opens the hub.
+  Song URLs, song links, duet invites, and reloads still open what they point to.
+
+Projects are stored under `users/<uid>/` in the same database, readable and writable only by their owner.
+
+### Firebase setup
+
+1. Create a Firebase project and add a Realtime Database to it.
+2. Put the database URL in `databaseUrl` at the top of [Account.ts](editor/Account.ts) (it's `https://<project id>-default-rtdb.firebaseio.com/` for databases in the United States).
+3. Paste [database.rules.json](database.rules.json) into the database's **Rules** tab and publish it.
+4. For the Song Hub: under **Authentication → Sign-in method**, enable **Google**, and under **Authentication → Settings → Authorized domains**, add `duetbox.github.io` (and `localhost` for testing).
+   Then register a web app in **Project settings** and copy its `apiKey`, `authDomain`, and `projectId` into `firebaseConfig` in [Account.ts](editor/Account.ts).
+   The Firebase sign-in library is downloaded only when someone opens the hub or was signed in before.
+
 ## Compiling
 
 The code is written in [TypeScript](https://www.typescriptlang.org/), which requires
@@ -103,6 +136,11 @@ The duet feature lives in these editor files:
 - [DuetRelay.ts](editor/DuetRelay.ts): carries messages through the relays for people who can't connect directly.
 - [DuetPrompt.ts](editor/DuetPrompt.ts): the Duet window.
 - [DuetPointers.ts](editor/DuetPointers.ts): draws other people's mouse pointers.
+
+Song links live in [SongLinks.ts](editor/SongLinks.ts) (saving and opening songs) and [SongLinkPrompt.ts](editor/SongLinkPrompt.ts) (the Song Link window).
+
+The Song Hub is split into [Account.ts](editor/Account.ts) (Firebase settings and Google sign-in), [Projects.ts](editor/Projects.ts) (projects, folders, templates, and pins in the database, plus the thumbnail grid),
+[ProjectSession.ts](editor/ProjectSession.ts) (autosaving the open project), and [HubPrompt.ts](editor/HubPrompt.ts) (the hub window).
 
 The [player/](player) folder has a miniature song player interface for embedding
 on other sites. To rebuild just the player code, run:

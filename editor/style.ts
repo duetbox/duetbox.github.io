@@ -1395,6 +1395,242 @@ html {
 	border-radius: 50%;
 }
 
+.beepboxEditor .songTitleRow {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+.beepboxEditor .songTitleRow > input {
+	flex-grow: 1;
+	min-width: 0;
+}
+.beepboxEditor button.songLinkButton {
+	flex-shrink: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 22px;
+	padding: 0;
+	color: ${ColorConfig.secondaryText};
+}
+.beepboxEditor button.songLinkButton:hover {
+	color: ${ColorConfig.primaryText};
+}
+
+.beepboxEditor .menu-area > button.hubButton {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.5em;
+	overflow: hidden;
+}
+.beepboxEditor .hubSaveStatus {
+	color: ${ColorConfig.secondaryText};
+	font-size: 0.8em;
+}
+.beepboxEditor .hubSaveStatus.failed {
+	color: ${ColorConfig.sampleFailed};
+}
+
+.beepboxEditor .prompt.hubPrompt {
+	width: 860px;
+	max-width: calc(100vw - 60px);
+	height: 600px;
+	max-height: calc(100vh - 60px);
+	box-sizing: border-box;
+}
+.beepboxEditor .hubBody {
+	flex-grow: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 0.8em;
+	text-align: left;
+}
+.beepboxEditor .hubDim {
+	color: ${ColorConfig.secondaryText};
+}
+.beepboxEditor .hubError {
+	color: ${ColorConfig.sampleFailed};
+	margin: 0;
+}
+.beepboxEditor .hubMessage {
+	margin: auto;
+	color: ${ColorConfig.secondaryText};
+}
+.beepboxEditor .hubSignIn {
+	max-width: 420px;
+	margin: auto;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+}
+.beepboxEditor button.hubSignInButton {
+	padding: 0 2em;
+}
+.beepboxEditor button.hubSmallButton {
+	padding: 0 0.8em;
+	flex-shrink: 0;
+	white-space: nowrap;
+}
+.beepboxEditor .hubHeader {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 1em;
+}
+.beepboxEditor .hubMain {
+	flex-grow: 1;
+	min-height: 0;
+	display: flex;
+	gap: 12px;
+}
+.beepboxEditor .hubSidebar {
+	width: 150px;
+	flex-shrink: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	overflow-y: auto;
+}
+.beepboxEditor button.hubTab {
+	flex-shrink: 0;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5em;
+	padding: 0 0.6em;
+	background: transparent;
+	text-align: left;
+}
+.beepboxEditor button.hubTab:hover {
+	background: ${ColorConfig.uiWidgetBackground};
+}
+.beepboxEditor button.hubTab.selected {
+	background: ${ColorConfig.uiWidgetFocus};
+}
+.beepboxEditor button.hubTab.dropTarget {
+	box-shadow: inset 0 0 0 2px ${ColorConfig.hoverPreview};
+}
+.beepboxEditor .hubTabName {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.beepboxEditor .hubContent {
+	flex-grow: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.beepboxEditor .hubToolbar {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-height: var(--button-size);
+}
+.beepboxEditor .hubSectionName {
+	flex-grow: 1;
+	font-size: 1.3em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.beepboxEditor .hubNewMenu {
+	flex-shrink: 0;
+	width: 150px;
+}
+.beepboxEditor input.hubNameInput {
+	flex-grow: 1;
+	min-width: 0;
+	text-align: left;
+}
+.beepboxEditor .hubGrid {
+	flex-grow: 1;
+	overflow-y: auto;
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+	grid-auto-rows: min-content;
+	gap: 10px;
+	padding: 2px;
+}
+.beepboxEditor .hubEmpty {
+	grid-column: 1 / -1;
+	margin: 2em auto;
+	text-align: center;
+}
+.beepboxEditor .hubCard {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 6px;
+	border-radius: 8px;
+	border: 2px solid ${ColorConfig.uiWidgetBackground};
+	cursor: pointer;
+	min-width: 0;
+}
+.beepboxEditor .hubCard:hover {
+	border-color: ${ColorConfig.uiWidgetFocus};
+}
+.beepboxEditor .hubCard.open {
+	border-color: ${ColorConfig.indicatorPrimary};
+}
+.beepboxEditor .hubCard.dragging {
+	opacity: 0.4;
+}
+.beepboxEditor .hubCard.dropBefore {
+	box-shadow: -4px 0 0 ${ColorConfig.hoverPreview};
+}
+.beepboxEditor .hubCard.dropAfter {
+	box-shadow: 4px 0 0 ${ColorConfig.hoverPreview};
+}
+.beepboxEditor .hubThumbnail {
+	display: block;
+	width: 100%;
+	height: 64px;
+	border-radius: 4px;
+	background: ${ColorConfig.editorBackground};
+}
+.beepboxEditor .hubCardRow {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 4px;
+	min-width: 0;
+	font-size: 0.85em;
+}
+.beepboxEditor .hubCardTitle {
+	font-weight: bold;
+	font-size: 1.1em;
+	color: ${ColorConfig.primaryText};
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.beepboxEditor .hubCardMenu {
+	flex-shrink: 0;
+	width: var(--button-size);
+}
+.beepboxEditor .hubCardMenu select {
+	width: 100%;
+	color: transparent;
+}
+.beepboxEditor .hubCardMenu select option {
+	color: ${ColorConfig.primaryText};
+}
+.beepboxEditor .hubBadges {
+	display: flex;
+	gap: 4px;
+}
+.beepboxEditor .hubBadge {
+	padding: 0 5px;
+	border-radius: 4px;
+	background: ${ColorConfig.uiWidgetBackground};
+	color: ${ColorConfig.primaryText};
+}
+
 .beepboxEditor .song-settings-area {
 	display: flex;
 	flex-direction: column;

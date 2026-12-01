@@ -54,6 +54,11 @@ import { VisualLoopControlsPrompt } from "./VisualLoopControlsPrompt";
 import { SampleLoadingStatusPrompt } from "./SampleLoadingStatusPrompt";
 import { AddSamplesPrompt } from "./AddSamplesPrompt";
 import { ShortenerConfigPrompt } from "./ShortenerConfigPrompt";
+import { SongLinkPrompt } from "./SongLinkPrompt";
+import { HubPrompt } from "./HubPrompt";
+import { ProjectSession } from "./ProjectSession";
+import { AccountUser, getSignedInUser } from "./Account";
+import { getPinnedProjectId, loadProjectSong } from "./Projects";
 import { DuetController, DuetSession } from "./DuetSession";
 import { DuetPrompt, duetStatusColor, duetStatusText } from "./DuetPrompt";
 import { DuetPointerOverlay, markDuetAnchor } from "./DuetPointers";
@@ -1270,6 +1275,15 @@ export class SongEditor {
     private readonly _duetStatusDot: HTMLSpanElement = span({ class: "duetStatusDot" });
     private readonly _duetButtonLabel: HTMLSpanElement = span("Duet");
     private readonly _duetButton: HTMLButtonElement = button({ class: "duetButton", title: "Edit this song with friends in real time" }, this._duetStatusDot, this._duetButtonLabel);
+    private readonly _projects: ProjectSession = new ProjectSession(this._doc);
+    private readonly _hubStatus: HTMLSpanElement = span({ class: "hubSaveStatus" });
+    private readonly _hubButton: HTMLButtonElement = button({ class: "hubButton", title: "Your projects and templates" }, span("Song Hub"), this._hubStatus);
+    private readonly _songLinkButton: HTMLButtonElement = button({ class: "songLinkButton", title: "Create a short link to this song" },
+        SVG.svg({ width: "16", height: "16", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2.5", "stroke-linecap": "round", "stroke-linejoin": "round" },
+            SVG.path({ d: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7" }),
+            SVG.path({ d: "M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" }),
+        ),
+    );
 
     private readonly _menuArea: HTMLDivElement = div({ class: "menu-area" },
         div({ class: "selectContainer menu file" },
@@ -1281,6 +1295,7 @@ export class SongEditor {
         div({ class: "selectContainer menu preferences" },
             this._optionsMenu,
         ),
+        this._hubButton,
         this._duetButton,
     );
 
@@ -1343,8 +1358,9 @@ export class SongEditor {
         this._modulatorGroup);
     public readonly _settingsArea: HTMLDivElement = div({ class: "settings-area noSelection" },
         div({ class: "version-area" },
-            div({ style: `text-align: center; margin: 3px 0; color: ${ColorConfig.secondaryText};` },
+            div({ class: "songTitleRow", style: `margin: 3px 0; color: ${ColorConfig.secondaryText};` },
                 this._songTitleInputBox.input,
+                this._songLinkButton,
             ),
         ),
         div({ class: "play-pause-area" },
@@ -1579,6 +1595,9 @@ export class SongEditor {
         this._pitchShiftSlider.container.style.setProperty("width", "100%");
 
         this._duetButton.addEventListener("click", () => this._openPrompt("duet"));
+        this._songLinkButton.addEventListener("click", () => this._openPrompt("songLink"));
+        this._hubButton.addEventListener("click", () => this._openPrompt("hub"));
+        this._projects.onChange = this._renderHubButton;
         this._duet.listen(this._renderDuetButton);
         this._renderDuetButton();
         this._duetPointers = new DuetPointerOverlay(this.mainLayer);
@@ -2059,6 +2078,50 @@ export class SongEditor {
         this._duetButtonLabel.textContent = duetStatusText(session) + (peopleCount > 1 ? " · " + peopleCount : "");
     }
 
+    private _renderHubButton = (): void => {
+        let status: string = "";
+        if (this._projects.active) {
+            switch (this._projects.status) {
+                case "saved": status = "Saved"; break;
+                case "saving": status = "Saving…"; break;
+                case "failed": status = "Not saved"; break;
+            }
+        }
+        if (this._hubStatus.textContent != status) this._hubStatus.textContent = status;
+        this._hubStatus.classList.toggle("failed", status == "Not saved");
+    }
+
+    /**
+     * DuetBox: restores the account someone signed in with before. On a fresh visit, also opens
+     * their pinned project, or the hub if nothing is pinned.
+     */
+    public async restoreAccount(openHub: boolean): Promise<void> {
+        let user: AccountUser | null;
+        try {
+            user = await getSignedInUser();
+        } catch (error) {
+            console.error(error);
+            return;
+        }
+        // The hub may have signed in already.
+        if (user == null || this._projects.user != null) return;
+        this._projects.setUser(user);
+        // Don't get in the way of a window opened in the meantime.
+        if (!openHub || this._doc.prompt != null) return;
+        try {
+            const pinned: string | null = await getPinnedProjectId(user);
+            if (pinned != null) {
+                const song: string = await loadProjectSong(user, pinned);
+                if (this._doc.prompt == null) this._projects.open(pinned, song);
+                return;
+            }
+        } catch (error) {
+            // E.g. the pinned project was deleted on another device. Show the hub instead.
+            console.error(error);
+        }
+        if (this._doc.prompt == null) this._openPrompt("hub");
+    }
+
     private _openPrompt(promptName: string): void {
         this._doc.openPrompt(promptName);
         this._setPrompt(promptName);
@@ -2167,6 +2230,12 @@ export class SongEditor {
                 case "duet":
                     this.prompt = new DuetPrompt(this._doc, this._duet);
                     break;
+                case "songLink":
+                    this.prompt = new SongLinkPrompt(this._doc);
+                    break;
+                case "hub":
+                    this.prompt = new HubPrompt(this._doc, this._projects);
+                    break;
                 default:
                     this.prompt = new TipPrompt(this._doc, promptName);
                     break;
@@ -2220,6 +2289,8 @@ export class SongEditor {
     public whenUpdated = (): void => {
         const prefs: Preferences = this._doc.prefs;
         this._muteEditor.container.style.display = prefs.enableChannelMuting ? "" : "none";
+        // DuetBox: loading another song stops saving to the open project.
+        this._renderHubButton();
         const trackBounds: DOMRect = this._trackVisibleArea.getBoundingClientRect();
         this._doc.trackVisibleBars = Math.floor((trackBounds.right - trackBounds.left - (prefs.enableChannelMuting ? 32 : 0)) / this._doc.getBarWidth());
         this._doc.trackVisibleChannels = Math.floor((trackBounds.bottom - trackBounds.top - 30) / ChannelRow.patternHeight);

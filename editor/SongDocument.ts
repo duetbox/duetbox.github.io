@@ -489,6 +489,11 @@ export class SongDocument {
 		}
 	}
 		
+	/** DuetBox: identifies the song being edited; it changes when another song is loaded, and undo can bring back an earlier one. */
+	public get recoveryUid(): string {
+		return this._recoveryUid;
+	}
+
 	private _resetSongRecoveryUid(): void {
 		this._recoveryUid = generateUid();
 	}

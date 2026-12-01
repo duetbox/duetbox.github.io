@@ -10,7 +10,14 @@ import {SongDocument} from "./SongDocument";
 import {ExportPrompt} from "./ExportPrompt";
 import {ChangePreset} from "./changes";
 import {getInviteCodeFromUrl} from "./DuetNetwork";
+import {getSongLinkIdFromUrl, openSongLink} from "./SongLinks";
+import {wasSignedIn} from "./Account";
 
+
+// DuetBox: read before creating the document, which removes the query from the URL when the browser URL is hidden.
+const songLinkId: string | null = getSongLinkIdFromUrl();
+// DuetBox: a visit to the site itself, rather than a song URL or a reload of a tab already in use.
+const freshVisit: boolean = window.location.hash == "" && window.sessionStorage.getItem("currentUndoIndex") == null;
 
 //namespace beepbox {
 const doc: SongDocument = new SongDocument();//debug only
@@ -24,6 +31,12 @@ editor.whenUpdated();
 // DuetBox: opened from an invite link, so offer to join the session.
 const duetInviteCode: string | null = getInviteCodeFromUrl();
 if (duetInviteCode != null) editor.openDuetInvite(duetInviteCode);
+
+// DuetBox: opened from a short song link, so load the song saved under it.
+if (songLinkId != null) openSongLink(doc, songLinkId);
+
+// DuetBox: someone with an account sees their pinned project or the song hub when visiting.
+if (wasSignedIn()) editor.restoreAccount(freshVisit && songLinkId == null && duetInviteCode == null);
 
 // Fade-in transitions
 editor.mainLayer.className += " load";
