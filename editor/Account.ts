@@ -7,9 +7,10 @@
 
 /** The Firebase project's web app settings, from Project settings > General > Your apps in the Firebase console. */
 const firebaseConfig = {
-	apiKey: "",
+	apiKey: "AIzaSyAI9ZKRzzVWbUDZoVZptgC877qdyf5qY9A",
 	authDomain: "duetbox.firebaseapp.com",
 	projectId: "duetbox",
+	appId: "1:676057345216:web:7b13450111d1c6afd81125",
 };
 export const databaseUrl: string = "https://duetbox-default-rtdb.firebaseio.com/";
 
