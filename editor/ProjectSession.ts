@@ -8,7 +8,7 @@
 import { SongDocument } from "./SongDocument";
 import { ChangeSong } from "./changes";
 import { AccountUser } from "./Account";
-import { saveProjectSong } from "./Projects";
+import { ThumbnailSource, defaultThumbnailSource, saveProjectSong } from "./Projects";
 
 export type SaveStatus = "saved" | "saving" | "failed";
 
@@ -31,15 +31,18 @@ export class ProjectSession {
 	private _timer: number | null = null;
 	/** When the oldest change that wasn't saved yet happened. */
 	private _changedSince: number | null = null;
+	/** The pattern the project's card shows. */
+	private _thumbnailSource: ThumbnailSource = defaultThumbnailSource;
 	/** Saves run one at a time. */
 	private _queue: Promise<void> = Promise.resolve();
 
 	constructor(private readonly _doc: SongDocument) {
 		const stored: string | null = window.sessionStorage.getItem(openProjectKey);
 		if (stored != null) {
-			const [projectId, songUid] = stored.split(" ");
+			const [projectId, songUid, channel, pattern] = stored.split(" ");
 			this._projectId = projectId;
 			this._songUid = songUid;
+			if (pattern != undefined) this._thumbnailSource = { channel: Number(channel), pattern: Number(pattern) };
 		}
 		this._doc.notifier.watch(this._whenDocumentChanged);
 		document.addEventListener("visibilitychange", () => {
@@ -65,6 +68,10 @@ export class ProjectSession {
 		return this._user != null && this._projectId != null && this._doc.recoveryUid == this._songUid;
 	}
 
+	public get thumbnailSource(): ThumbnailSource {
+		return this._thumbnailSource;
+	}
+
 	/** Signing out stops saving to the open project. */
 	public setUser(user: AccountUser | null): void {
 		this._user = user;
@@ -76,7 +83,7 @@ export class ProjectSession {
 	}
 
 	/** Replaces the song in the editor with a project's, and starts saving edits to it. */
-	public open(projectId: string, song: string): void {
+	public open(projectId: string, song: string, thumbnailSource: ThumbnailSource): void {
 		// When opened from the hub, take the place of its history entry like other prompts that load songs.
 		const replace: boolean = this._doc.prompt != null;
 		this._doc.prompt = null;
@@ -84,17 +91,31 @@ export class ProjectSession {
 		this._doc.record(new ChangeSong(this._doc, song), replace, true);
 		// The new song identity is only assigned when the history entry is written.
 		this._doc.flushPendingHistory();
-		this.attach(projectId, this._doc.song.toBase64String());
+		this.attach(projectId, this._doc.song.toBase64String(), thumbnailSource);
 	}
 
 	/** Starts saving the song in the editor to a project, which currently holds `savedSong`. */
-	public attach(projectId: string, savedSong: string): void {
+	public attach(projectId: string, savedSong: string, thumbnailSource: ThumbnailSource): void {
 		this._cancelTimer();
 		this._projectId = projectId;
 		this._songUid = this._doc.recoveryUid;
 		this._savedSong = savedSong;
-		window.sessionStorage.setItem(openProjectKey, projectId + " " + this._songUid);
+		this._thumbnailSource = thumbnailSource;
+		this._remember();
 		this._setStatus("saved");
+	}
+
+	/** Shows another pattern on the project's card, saving right away. */
+	public setThumbnailSource(source: ThumbnailSource): Promise<void> {
+		this._thumbnailSource = source;
+		this._remember();
+		// Save even if the song didn't change.
+		this._savedSong = null;
+		return this.flush();
+	}
+
+	private _remember(): void {
+		window.sessionStorage.setItem(openProjectKey, [this._projectId, this._songUid, this._thumbnailSource.channel, this._thumbnailSource.pattern].join(" "));
 	}
 
 	/** Stops saving to the project, e.g. after it was deleted or the user signed out. */
@@ -135,7 +156,7 @@ export class ProjectSession {
 		const projectId: string = this.projectId!;
 		this._setStatus("saving");
 		try {
-			await saveProjectSong(user, projectId, song, this._doc.song);
+			await saveProjectSong(user, projectId, song, this._doc.song, this._thumbnailSource);
 		} catch (error) {
 			console.error(error);
 			if (this.projectId == projectId) this._setStatus("failed");

@@ -1,18 +1,21 @@
 // Copyright (c) 2012-2022 John Nesky and contributing authors, distributed under the MIT license, see accompanying the LICENSE.md file.
 
 // DuetBox: the song hub, where signed-in people keep their projects and templates (see Projects).
+// It's a page of its own that covers the editor, opened like a prompt so the browser's back
+// button and Escape return to the song.
 
 import { HTML, SVG } from "imperative-html/dist/esm/elements-strict";
+import { Config, DictionaryArray } from "../synth/SynthConfig";
 import { Song } from "../synth/synth";
 import { ColorConfig, ChannelColors } from "./ColorConfig";
 import { SongDocument } from "./SongDocument";
 import { Prompt } from "./Prompt";
 import { setDefaultInstruments } from "./changes";
 import { AccountUser, getSignedInUser, prepareSignIn, signIn, signOut, wasSignedIn } from "./Account";
-import { FolderInfo, HubData, ProjectInfo, copyProject, createProject, loadHub, loadProjectSong, newId, renameProject, updateHub } from "./Projects";
+import { FolderInfo, HubData, ProjectInfo, ThumbnailSource, copyProject, createProject, defaultThumbnailSource, describeThumbnail, loadHub, loadProjectSong, newId, renameProject, updateHub } from "./Projects";
 import { ProjectSession } from "./ProjectSession";
 
-const { button, div, h2, input, optgroup, option, p, select, span } = HTML;
+const { button, div, img, input, option, p, select, span } = HTML;
 
 /** The section listing projects that aren't in a folder. */
 const looseSection: string = "";
@@ -32,32 +35,67 @@ function byOrder(a: { order: number }, b: { order: number }): number {
 	return a.order - b.order;
 }
 
-/** A tiny track editor: one row per channel, one cell per bar (see describeSong). */
-function drawThumbnail(grid: string): SVGSVGElement {
-	const separator: number = grid.indexOf(":");
-	const pitchRows: number = Number(grid.slice(0, separator)) | 0;
-	const rows: string[] = separator < 0 || separator == grid.length - 1 ? [] : grid.slice(separator + 1).split("/");
-	const columns: number = rows.length == 0 ? 1 : rows[0].length;
-	const thumbnail: SVGSVGElement = SVG.svg({ class: "hubThumbnail", viewBox: "0 0 " + (columns * 4) + " " + (Math.max(rows.length, 1) * 4), preserveAspectRatio: "none" });
-	for (let row: number = 0; row < rows.length; row++) {
-		const colors: ChannelColors = row < pitchRows
-			? ColorConfig.pitchChannels[row % ColorConfig.pitchChannels.length]
-			: ColorConfig.noiseChannels[(row - pitchRows) % ColorConfig.noiseChannels.length];
-		for (let column: number = 0; column < rows[row].length; column++) {
-			const hasNotes: boolean = rows[row].charAt(column) == "1";
-			thumbnail.appendChild(SVG.rect({ x: column * 4 + 0.5, y: row * 4 + 0.5, width: 3, height: 3, rx: 0.6, fill: hasNotes ? colors.primaryChannel : ColorConfig.uiWidgetBackground }));
-		}
+/** Channel colors by the kind of channel a thumbnail shows, see describeThumbnail. */
+const thumbnailPalettes: Record<string, DictionaryArray<ChannelColors>> = {
+	p: ColorConfig.pitchChannels,
+	n: ColorConfig.noiseChannels,
+	m: ColorConfig.modChannels,
+};
+
+/** Draws a pattern described by describeThumbnail, like the pattern editor shows it. */
+function drawThumbnail(thumbnail: string): SVGSVGElement {
+	const [channel, lengthText, segmentText] = thumbnail.split(":");
+	// Projects saved before thumbnails showed patterns have none yet; show an empty bar.
+	const length: number = Number(lengthText) || Config.partsPerBeat * 8;
+	const segments: number[][] = segmentText == undefined || segmentText == "" ? [] : segmentText.split(";").map((segment: string) => segment.split(",").map(Number));
+	let lowest: number = segments.length == 0 ? 0 : Infinity;
+	let highest: number = segments.length == 0 ? 12 : -Infinity;
+	for (const [, , from, to] of segments) {
+		lowest = Math.min(lowest, from, to);
+		highest = Math.max(highest, from, to);
 	}
-	return thumbnail;
+	// Leave room around the notes, and don't zoom in on a few pitches too much.
+	const padding: number = Math.max(2, (12 - (highest - lowest)) / 2);
+	const top: number = highest + 1 + padding;
+	const height: number = top - lowest + padding;
+	const drawing: SVGSVGElement = SVG.svg({ class: "hubThumbnail", viewBox: "0 0 " + length + " " + height, preserveAspectRatio: "none" });
+	for (let beat: number = Config.partsPerBeat; beat < length; beat += Config.partsPerBeat) {
+		drawing.appendChild(SVG.line({ x1: beat, x2: beat, y1: 0, y2: height, stroke: ColorConfig.uiWidgetBackground, "stroke-width": 1, "vector-effect": "non-scaling-stroke" }));
+	}
+	const palette: DictionaryArray<ChannelColors> = thumbnailPalettes[channel.charAt(0)] ?? ColorConfig.pitchChannels;
+	const colors: ChannelColors = palette[(Number(channel.slice(1)) || 0) % palette.length];
+	for (const [start, end, from, to] of segments) {
+		// Each pitch is a row one unit tall; notes leave a little space between rows.
+		const points: string = start + "," + (top - from - 0.9) + " " + end + "," + (top - to - 0.9) + " " + end + "," + (top - to - 0.1) + " " + start + "," + (top - from - 0.1);
+		drawing.appendChild(SVG.polygon({ points, fill: colors.primaryNote, stroke: ColorConfig.editorBackground, "stroke-width": 1, "vector-effect": "non-scaling-stroke" }));
+	}
+	return drawing;
+}
+
+/** The account's Google picture, or its first letter when there's no picture or it doesn't load. */
+export function drawAccountPicture(user: AccountUser): HTMLElement {
+	const name: string = user.displayName ?? user.email ?? "?";
+	const initial: HTMLSpanElement = span({ class: "accountPicture" }, name.charAt(0).toUpperCase());
+	if (user.photoURL == null) return initial;
+	// Google's picture server refuses requests that say which site they came from.
+	const picture: HTMLImageElement = img({ class: "accountPicture", src: user.photoURL, alt: "", referrerpolicy: "no-referrer" });
+	picture.addEventListener("error", () => picture.replaceWith(initial));
+	return picture;
 }
 
 export class HubPrompt implements Prompt {
-	private readonly _cancelButton: HTMLButtonElement = button({ class: "cancelButton" });
+	private readonly _backButton: HTMLButtonElement = button({ class: "hubBackButton", title: "Back to the song (Esc)" },
+		SVG.svg({ width: "18", height: "18", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2.5", "stroke-linecap": "round", "stroke-linejoin": "round" },
+			SVG.path({ d: "M19 12H5M12 19l-7-7 7-7" }),
+		),
+		span("Editor"),
+	);
+	private readonly _search: HTMLInputElement = input({ type: "search", class: "hubSearch", placeholder: "Search your songs", hidden: true });
+	private readonly _account: HTMLDivElement = div({ class: "hubAccount" });
 	private readonly _body: HTMLDivElement = div({ class: "hubBody" });
-	public readonly container: HTMLDivElement = div({ class: "prompt noSelection hubPrompt" },
-		h2("Song Hub"),
+	public readonly container: HTMLDivElement = div({ class: "hubPage noSelection" },
+		div({ class: "hubTopBar" }, this._backButton, div({ class: "hubLogo" }, "Song Hub"), this._search, this._account),
 		this._body,
-		this._cancelButton,
 	);
 	private _closed: boolean = false;
 	private _user: AccountUser | null = null;
@@ -68,17 +106,38 @@ export class HubPrompt implements Prompt {
 	private _error: string = "";
 
 	constructor(private readonly _doc: SongDocument, private readonly _session: ProjectSession) {
-		this._cancelButton.addEventListener("click", this._close);
+		this._backButton.addEventListener("click", this._close);
+		this._search.addEventListener("input", this._render);
+		this._search.addEventListener("keydown", this._whenSearchKeyPressed);
+		this.container.addEventListener("click", this._closeAccountMenu);
 		this._start();
 	}
 
 	public cleanUp = (): void => {
 		this._closed = true;
-		this._cancelButton.removeEventListener("click", this._close);
+		this._backButton.removeEventListener("click", this._close);
+		this._search.removeEventListener("input", this._render);
+		this._search.removeEventListener("keydown", this._whenSearchKeyPressed);
+		this.container.removeEventListener("click", this._closeAccountMenu);
 	}
 
 	private _close = (): void => {
 		this._doc.undo();
+	}
+
+	private _whenSearchKeyPressed = (event: KeyboardEvent): void => {
+		// Escape clears the search first, and closes the hub once it's empty.
+		if (event.key == "Escape" && this._search.value == "") return;
+		event.stopPropagation();
+		if (event.key == "Escape") {
+			this._search.value = "";
+			this._render();
+		}
+	}
+
+	private _closeAccountMenu = (event: Event): void => {
+		if (event.target instanceof Node && this._account.contains(event.target)) return;
+		this._account.classList.remove("open");
 	}
 
 	private async _start(): Promise<void> {
@@ -101,6 +160,8 @@ export class HubPrompt implements Prompt {
 	}
 
 	private _showMessage(message: string): void {
+		this._search.hidden = true;
+		this._account.replaceChildren();
 		this._body.replaceChildren(p({ class: "hubMessage" }, message));
 	}
 
@@ -120,6 +181,8 @@ export class HubPrompt implements Prompt {
 			this._session.setUser(user);
 			this._load(user);
 		});
+		this._search.hidden = true;
+		this._account.replaceChildren();
 		this._body.replaceChildren(div({ class: "hubSignIn" },
 			p("Sign in to keep your songs in one place. The hub saves your projects as you edit them, sorts them into folders, keeps templates to start new songs from, and can open a pinned project whenever you visit DuetBox."),
 			p({ class: "hubDim" }, "You don't need an account to make songs, share song links, or play duets."),
@@ -199,16 +262,11 @@ export class HubPrompt implements Prompt {
 		return updates;
 	}
 
-	private _render(): void {
+	private _render = (): void => {
 		const data: HubData = this._data!;
-		const user: AccountUser = this._user!;
-
-		const signOutButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Sign out");
-		signOutButton.addEventListener("click", this._signOut);
-		const header: HTMLDivElement = div({ class: "hubHeader" },
-			span({ class: "hubDim" }, "Signed in as " + (user.displayName ?? user.email ?? "you")),
-			signOutButton,
-		);
+		this._renderAccount(this._user!);
+		this._search.hidden = false;
+		const query: string = this._search.value.trim().toLowerCase();
 
 		const sidebar: HTMLDivElement = div({ class: "hubSidebar" }, this._sectionTab(looseSection, "Projects", null));
 		for (const folder of data.folders.slice().sort(byOrder)) {
@@ -219,30 +277,73 @@ export class HubPrompt implements Prompt {
 		newFolderButton.addEventListener("click", this._createFolder);
 		sidebar.appendChild(newFolderButton);
 
-		const projects: ProjectInfo[] = this._projectsIn(this._section);
+		// Searching looks through every section, most recently edited first.
+		const projects: ProjectInfo[] = query == ""
+			? this._projectsIn(this._section)
+			: data.projects.filter((project: ProjectInfo) => project.title.toLowerCase().includes(query)).sort((a: ProjectInfo, b: ProjectInfo) => b.updated - a.updated);
 		const grid: HTMLDivElement = div({ class: "hubGrid" });
-		for (const project of projects) grid.appendChild(this._card(project));
+		for (const project of projects) grid.appendChild(this._card(project, query == ""));
 		if (projects.length == 0) {
-			grid.appendChild(p({ class: "hubDim hubEmpty" }, this._section == templatesSection
-				? "No templates yet. Make one with New, or turn a project into a template from its menu."
-				: "Nothing here yet. Make a project with New, or drag one here from another section."));
+			grid.appendChild(p({ class: "hubDim hubEmpty" }, query != "" ? "No songs match your search."
+				: this._section == templatesSection ? "No templates yet. Start one above, or turn a project into a template from its menu."
+				: "Nothing here yet. Start a song above, or drag one here from another section."));
 		}
 
 		this._body.replaceChildren(
-			header,
-			div({ class: "hubMain" }, sidebar, div({ class: "hubContent" }, this._toolbar(), grid)),
+			query == "" ? this._startBand() : "",
+			div({ class: "hubMain" }, sidebar, div({ class: "hubContent" }, this._toolbar(query != ""), grid)),
 			this._error == "" ? "" : p({ class: "hubError" }, this._error),
 		);
 		this._error = "";
 	}
 
-	private _toolbar(): HTMLDivElement {
-		const data: HubData = this._data!;
-		const inTemplates: boolean = this._section == templatesSection;
-		const folder: FolderInfo | undefined = data.folders.find((folder: FolderInfo) => folder.id == this._section);
-		const heading: HTMLSpanElement = span({ class: "hubSectionName" }, folder != undefined ? folder.name : inTemplates ? "Templates" : "Projects");
-		const toolbar: HTMLDivElement = div({ class: "hubToolbar" }, heading);
+	private _renderAccount(user: AccountUser): void {
+		const name: string = user.displayName ?? user.email ?? "you";
+		const pictureButton: HTMLButtonElement = button({ class: "hubAccountButton", title: name }, drawAccountPicture(user));
+		pictureButton.addEventListener("click", () => this._account.classList.toggle("open"));
+		const signOutButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Sign out");
+		signOutButton.addEventListener("click", this._signOut);
+		this._account.replaceChildren(pictureButton, div({ class: "hubAccountMenu" },
+			drawAccountPicture(user),
+			div({ class: "hubAccountName" }, name),
+			user.email == null || user.email == name ? "" : div({ class: "hubDim hubAccountName" }, user.email),
+			signOutButton,
+		));
+	}
 
+	/** The ways to start a song: blank, a copy of the song in the editor, or one of the templates. */
+	private _startBand(): HTMLDivElement {
+		const inTemplates: boolean = this._section == templatesSection;
+		const folder: FolderInfo | undefined = this._data!.folders.find((folder: FolderInfo) => folder.id == this._section);
+		const currentSource: ThumbnailSource = this._session.active ? this._session.thumbnailSource : defaultThumbnailSource;
+		const tiles: HTMLDivElement = div({ class: "hubStartTiles" },
+			this._startTile("blank", "Blank song", div({ class: "hubBlankPreview" }, "+")),
+			this._startTile("current", "Song in the editor", drawThumbnail(describeThumbnail(this._doc.song, currentSource))),
+		);
+		for (const template of this._projectsIn(templatesSection)) {
+			tiles.appendChild(this._startTile(template.id, template.title, drawThumbnail(template.thumbnail)));
+		}
+		return div({ class: "hubStart" },
+			div({ class: "hubStartHeading" },
+				span(inTemplates ? "Start a new template" : "Start a new song"),
+				folder == undefined ? "" : span({ class: "hubDim" }, "in " + folder.name),
+			),
+			tiles,
+		);
+	}
+
+	private _startTile(choice: string, label: string, preview: Element): HTMLButtonElement {
+		const tile: HTMLButtonElement = button({ class: "hubStartTile", title: label }, div({ class: "hubPreview" }, preview), span({ class: "hubStartLabel" }, label));
+		tile.addEventListener("click", () => this._createProject(choice));
+		return tile;
+	}
+
+	private _toolbar(searching: boolean): HTMLDivElement {
+		const data: HubData = this._data!;
+		const folder: FolderInfo | undefined = searching ? undefined : data.folders.find((folder: FolderInfo) => folder.id == this._section);
+		const name: string = searching ? "Search results" : folder != undefined ? folder.name : this._section == templatesSection ? "Templates" : "Projects";
+		const heading: HTMLSpanElement = span({ class: "hubSectionName" }, name);
+		const toolbar: HTMLDivElement = div({ class: "hubToolbar" }, heading);
 		if (folder != undefined) {
 			const renameButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Rename");
 			const deleteButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Delete folder");
@@ -250,33 +351,18 @@ export class HubPrompt implements Prompt {
 			deleteButton.addEventListener("click", () => this._deleteFolder(folder));
 			toolbar.append(renameButton, deleteButton);
 		}
-
-		const templates: ProjectInfo[] = this._projectsIn(templatesSection);
-		const newMenu: HTMLSelectElement = select({ style: "width: 100%;" },
-			option({ selected: true, disabled: true, hidden: false }, inTemplates ? "+ New template" : "+ New project"),
-			option({ value: "blank" }, "Blank song"),
-			option({ value: "current" }, "Copy of the song in the editor"),
-			templates.length == 0 ? "" : optgroup({ label: "From a template" },
-				...templates.map((template: ProjectInfo) => option({ value: template.id }, template.title)),
-			),
-		);
-		newMenu.addEventListener("change", () => {
-			const choice: string = newMenu.value;
-			newMenu.selectedIndex = 0;
-			this._createProject(choice);
-		});
-		toolbar.appendChild(div({ class: "selectContainer menu hubNewMenu" }, newMenu));
 		return toolbar;
 	}
 
 	private _sectionTab(section: string, name: string, folder: FolderInfo | null): HTMLButtonElement {
 		const count: number = this._projectsIn(section).length;
-		const tab: HTMLButtonElement = button({ class: "hubTab" + (section == this._section ? " selected" : ""), title: name },
+		const tab: HTMLButtonElement = button({ class: "hubTab" + (section == this._section && this._search.value.trim() == "" ? " selected" : ""), title: name },
 			span({ class: "hubTabName" }, name),
 			span({ class: "hubDim" }, String(count)),
 		);
 		tab.addEventListener("click", () => {
 			this._section = section;
+			this._search.value = "";
 			this._render();
 		});
 		if (folder != null) {
@@ -320,7 +406,8 @@ export class HubPrompt implements Prompt {
 		}
 	}
 
-	private _card(project: ProjectInfo): HTMLDivElement {
+	/** Cards in search results can't be dragged, since they aren't shown in their section's order. */
+	private _card(project: ProjectInfo, draggable: boolean): HTMLDivElement {
 		const data: HubData = this._data!;
 		const isOpen: boolean = this._session.active && this._session.projectId == project.id;
 		const isPinned: boolean = data.pinned == project.id;
@@ -338,10 +425,10 @@ export class HubPrompt implements Prompt {
 		const badges: HTMLSpanElement = span({ class: "hubBadges" });
 		if (isOpen) badges.appendChild(span({ class: "hubBadge" }, "Open"));
 		if (isPinned) badges.appendChild(span({ class: "hubBadge" }, "Pinned"));
-		const card: HTMLDivElement = div({ class: "hubCard" + (isOpen ? " open" : ""), draggable: "true", title: "Open " + project.title },
-			drawThumbnail(project.grid),
+		const card: HTMLDivElement = div({ class: "hubCard" + (isOpen ? " open" : ""), draggable: String(draggable), title: "Open " + project.title },
+			div({ class: "hubPreview" }, drawThumbnail(project.thumbnail)),
 			div({ class: "hubCardRow" }, title, div({ class: "selectContainer menu hubCardMenu" }, menu)),
-			div({ class: "hubCardRow hubDim" }, span(new Date(project.updated).toLocaleDateString()), badges),
+			div({ class: "hubCardRow hubDim" }, span("Edited " + new Date(project.updated).toLocaleDateString()), badges),
 		);
 
 		menu.addEventListener("click", (event: Event) => event.stopPropagation());
@@ -359,6 +446,7 @@ export class HubPrompt implements Prompt {
 			}
 		});
 		card.addEventListener("click", () => this._openProject(project));
+		if (!draggable) return card;
 
 		card.addEventListener("dragstart", (event: DragEvent) => {
 			this._dragged = { kind: "project", project };
@@ -516,14 +604,16 @@ export class HubPrompt implements Prompt {
 			let project: ProjectInfo;
 			if (choice == "current") {
 				const song: string = this._doc.song.toBase64String();
-				project = await createProject(user, song, folder, order, template);
+				// Keep the thumbnail chosen for the project the song came from.
+				const thumbnailSource: ThumbnailSource = this._session.active ? this._session.thumbnailSource : defaultThumbnailSource;
+				project = await createProject(user, song, folder, order, template, thumbnailSource);
 				// Keep saving the song in the editor to its new project. Templates are only edited when opened.
-				if (!template) this._session.attach(project.id, song);
+				if (!template) this._session.attach(project.id, song, thumbnailSource);
 			} else if (choice == "blank") {
 				const song: Song = new Song();
 				setDefaultInstruments(song);
 				song.scale = this._doc.prefs.defaultScale;
-				project = await createProject(user, song.toBase64String(), folder, order, template);
+				project = await createProject(user, song.toBase64String(), folder, order, template, defaultThumbnailSource);
 			} else {
 				const source: ProjectInfo = this._data!.projects.find((project: ProjectInfo) => project.id == choice)!;
 				project = await copyProject(user, source, source.title, folder, order, template);
@@ -551,7 +641,9 @@ export class HubPrompt implements Prompt {
 			await this._session.flush();
 			const song: string = await loadProjectSong(this._user!, project.id);
 			if (this._closed) return;
-			this._session.open(project.id, song);
+			this._session.open(project.id, song, project.thumbnailSource);
+			// Projects saved before thumbnails showed patterns get one right away.
+			if (project.thumbnail == "") this._session.setThumbnailSource(project.thumbnailSource);
 		} catch (error) {
 			this._fail(error);
 		}
@@ -562,6 +654,7 @@ export class HubPrompt implements Prompt {
 		const folder: FolderInfo = { id: newId(), name: "New folder", order: data.folders.reduce((max: number, folder: FolderInfo) => Math.max(max, folder.order + 1), 0) };
 		data.folders.push(folder);
 		this._section = folder.id;
+		this._search.value = "";
 		this._error = "";
 		this._save({ ["folders/" + folder.id]: { name: folder.name, order: folder.order } });
 		this._renameFolder(folder, this._body.querySelector<HTMLElement>(".hubSectionName")!);

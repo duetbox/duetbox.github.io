@@ -46,12 +46,14 @@ See [Firebase setup](#firebase-setup).
 
 ## Song Hub
 
-You never need an account to make songs, share song links, or play duets. Signing in with Google adds the **Song Hub** (the button next to **Duet**):
+You never need an account to make songs, share song links, or play duets. **Log in** (above the song name) signs in with Google, after which the button shows your profile picture.
+The **Song Hub** button next to it opens the hub, a full page listing all your songs; its **Editor** button (or Escape) goes back to the song.
 
-- **Projects** are saved automatically about 2 seconds after you stop editing; the hub button shows *Saving…*, *Saved*, or *Not saved*.
+- **Projects** are saved automatically about 2 seconds after you stop editing; next to the Song Hub button it shows *Saving…*, *Saved*, or *Not saved*.
   Loading a different song (a file, a link, a duet room) stops saving until you open a project again.
-- Make a project from a blank song, the song in the editor, or a template. Each card shows a mini pattern grid of the song (channels × bars, in the channel colors).
-- The **⋯** menu on a card renames, copies, deletes, pins, or turns a project into a template (or back).
+- The strip at the top of the hub starts a new project from a blank song, the song in the editor, or a template. The search box finds projects and templates by name.
+- Each card's thumbnail shows pattern 1 of the first channel. To show a different pattern, right-click it in the track editor while the project is open.
+- The **⋯** menu on a card renames, copies, deletes, pins, or turns a project into a template (or back). The profile picture in the hub's corner signs out.
 - **Folders** in the sidebar can be created, renamed, deleted (their projects move back to Projects), and reordered by dragging.
   Drag a card onto another card to reorder it, or onto a folder, Projects, or Templates to move it.
 - **Pinned** project: when you visit DuetBox, it opens your pinned project. Without one, it opens the hub.
@@ -139,8 +141,8 @@ The duet feature lives in these editor files:
 
 Song links live in [SongLinks.ts](editor/SongLinks.ts) (saving and opening songs) and [SongLinkPrompt.ts](editor/SongLinkPrompt.ts) (the Song Link window).
 
-The Song Hub is split into [Account.ts](editor/Account.ts) (Firebase settings and Google sign-in), [Projects.ts](editor/Projects.ts) (projects, folders, templates, and pins in the database, plus the thumbnail grid),
-[ProjectSession.ts](editor/ProjectSession.ts) (autosaving the open project), and [HubPrompt.ts](editor/HubPrompt.ts) (the hub window).
+The Song Hub is split into [Account.ts](editor/Account.ts) (Firebase settings and Google sign-in), [Projects.ts](editor/Projects.ts) (projects, folders, templates, and pins in the database, plus the pattern thumbnails),
+[ProjectSession.ts](editor/ProjectSession.ts) (autosaving the open project), and [HubPrompt.ts](editor/HubPrompt.ts) (the hub page).
 
 The [player/](player) folder has a miniature song player interface for embedding
 on other sites. To rebuild just the player code, run:

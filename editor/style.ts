@@ -1418,35 +1418,223 @@ html {
 	color: ${ColorConfig.primaryText};
 }
 
-.beepboxEditor .menu-area > button.hubButton {
+.beepboxEditor .hubNavRow {
 	display: flex;
 	align-items: center;
-	justify-content: center;
-	gap: 0.5em;
-	overflow: hidden;
+	gap: 6px;
+	margin-top: 3px;
+}
+.beepboxEditor button.hubNavButton {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: 0 0.7em 0 10px;
+	white-space: nowrap;
+	/* The arrow side is pointed, like a back button. */
+	clip-path: polygon(10px 0, 100% 0, 100% 100%, 10px 100%, 0 50%);
+	border-radius: 0 5px 5px 0;
 }
 .beepboxEditor .hubSaveStatus {
+	flex-grow: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 	color: ${ColorConfig.secondaryText};
 	font-size: 0.8em;
 }
 .beepboxEditor .hubSaveStatus.failed {
 	color: ${ColorConfig.sampleFailed};
 }
+.beepboxEditor button.accountButton {
+	flex-shrink: 0;
+	padding: 0 0.8em;
+	white-space: nowrap;
+}
+.beepboxEditor button.accountButton.signedIn {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--button-size);
+	padding: 0;
+	border-radius: 50%;
+	background: transparent;
+}
+.beepboxEditor button.accountButton.signedIn .accountPicture {
+	width: 22px;
+	height: 22px;
+}
+.beepboxEditor .accountPicture {
+	flex-shrink: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 32px;
+	height: 32px;
+	border-radius: 50%;
+	object-fit: cover;
+	background: ${ColorConfig.uiWidgetFocus};
+	color: ${ColorConfig.primaryText};
+	font-weight: bold;
+}
 
-.beepboxEditor .prompt.hubPrompt {
-	width: 860px;
-	max-width: calc(100vw - 60px);
-	height: 600px;
-	max-height: calc(100vh - 60px);
+.beepboxEditor .hubPage {
+	position: fixed;
+	inset: 0;
+	z-index: 100;
+	display: flex;
+	flex-direction: column;
 	box-sizing: border-box;
+	background: ${ColorConfig.editorBackground};
+	color: ${ColorConfig.primaryText};
+	text-align: left;
+}
+.beepboxEditor .hubTopBar {
+	flex-shrink: 0;
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 8px 16px;
+	border-bottom: 1px solid ${ColorConfig.uiWidgetBackground};
+}
+.beepboxEditor button.hubBackButton {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 0 0.9em 0 0.6em;
+	flex-shrink: 0;
+}
+.beepboxEditor .hubLogo {
+	flex-shrink: 0;
+	font-size: 1.5em;
+	white-space: nowrap;
+}
+.beepboxEditor input.hubSearch {
+	flex-grow: 1;
+	min-width: 0;
+	max-width: 600px;
+	margin: 0 auto;
+	height: calc(var(--button-size) + 8px);
+	box-sizing: border-box;
+	padding: 0 1.2em;
+	border: none;
+	border-radius: 999px;
+	background: ${ColorConfig.uiWidgetBackground};
+	color: ${ColorConfig.primaryText};
+	font: inherit;
+	outline: none;
+}
+.beepboxEditor input.hubSearch:focus {
+	background: ${ColorConfig.uiWidgetFocus};
+}
+.beepboxEditor input.hubSearch[hidden] {
+	display: block;
+	visibility: hidden;
+}
+.beepboxEditor .hubAccount {
+	position: relative;
+	flex-shrink: 0;
+	display: flex;
+	align-items: center;
+}
+.beepboxEditor button.hubAccountButton {
+	height: auto;
+	padding: 2px;
+	border-radius: 50%;
+	background: transparent;
+	display: flex;
+}
+.beepboxEditor .hubAccountMenu {
+	display: none;
+	position: absolute;
+	top: calc(100% + 6px);
+	right: 0;
+	z-index: 1;
+	width: 220px;
+	padding: 14px;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	border-radius: 10px;
+	border: 2px solid ${ColorConfig.uiWidgetBackground};
+	background: ${ColorConfig.editorBackground};
+	box-shadow: 2px 4px 14px rgba(0,0,0,0.4);
+}
+.beepboxEditor .hubAccount.open .hubAccountMenu {
+	display: flex;
+}
+.beepboxEditor .hubAccountMenu .accountPicture {
+	width: 56px;
+	height: 56px;
+	font-size: 1.6em;
+}
+.beepboxEditor .hubAccountName {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.beepboxEditor .hubStart {
+	flex-shrink: 0;
+	padding: 14px max(16px, calc((100% - 1100px) / 2));
+	background: ${ColorConfig.uiWidgetBackground};
+}
+.beepboxEditor .hubStartHeading {
+	display: flex;
+	gap: 0.5em;
+	margin-bottom: 10px;
+}
+.beepboxEditor .hubStartTiles {
+	display: flex;
+	gap: 14px;
+	overflow-x: auto;
+	padding-bottom: 4px;
+}
+.beepboxEditor button.hubStartTile {
+	flex-shrink: 0;
+	width: 140px;
+	height: auto;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	background: transparent;
+	text-align: left;
+}
+.beepboxEditor button.hubStartTile:hover .hubPreview, .beepboxEditor button.hubStartTile:focus .hubPreview {
+	border-color: ${ColorConfig.hoverPreview};
+}
+.beepboxEditor .hubStartLabel {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 0.9em;
+}
+.beepboxEditor .hubPreview {
+	box-sizing: border-box;
+	width: 100%;
+	aspect-ratio: 16 / 10;
+	border-radius: 6px;
+	border: 2px solid ${ColorConfig.uiWidgetFocus};
+	background: ${ColorConfig.editorBackground};
+	overflow: hidden;
+}
+.beepboxEditor .hubBlankPreview {
+	width: 100%;
+	height: 100%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 3em;
+	color: ${ColorConfig.secondaryText};
 }
 .beepboxEditor .hubBody {
 	flex-grow: 1;
 	min-height: 0;
 	display: flex;
 	flex-direction: column;
-	gap: 0.8em;
-	text-align: left;
+	overflow-y: auto;
 }
 .beepboxEditor .hubDim {
 	color: ${ColorConfig.secondaryText};
@@ -1462,6 +1650,7 @@ html {
 .beepboxEditor .hubSignIn {
 	max-width: 420px;
 	margin: auto;
+	padding: 16px;
 	display: flex;
 	flex-direction: column;
 	align-items: center;
@@ -1474,25 +1663,25 @@ html {
 	flex-shrink: 0;
 	white-space: nowrap;
 }
-.beepboxEditor .hubHeader {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 1em;
-}
 .beepboxEditor .hubMain {
 	flex-grow: 1;
-	min-height: 0;
 	display: flex;
-	gap: 12px;
+	gap: 20px;
+	width: 100%;
+	max-width: 1100px;
+	box-sizing: border-box;
+	margin: 0 auto;
+	padding: 16px;
 }
 .beepboxEditor .hubSidebar {
-	width: 150px;
+	width: 170px;
 	flex-shrink: 0;
+	align-self: flex-start;
+	position: sticky;
+	top: 0;
 	display: flex;
 	flex-direction: column;
 	gap: 4px;
-	overflow-y: auto;
 }
 .beepboxEditor button.hubTab {
 	flex-shrink: 0;
@@ -1500,7 +1689,8 @@ html {
 	align-items: center;
 	justify-content: space-between;
 	gap: 0.5em;
-	padding: 0 0.6em;
+	padding: 0 0.8em;
+	border-radius: 999px;
 	background: transparent;
 	text-align: left;
 }
@@ -1538,22 +1728,16 @@ html {
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-.beepboxEditor .hubNewMenu {
-	flex-shrink: 0;
-	width: 150px;
-}
 .beepboxEditor input.hubNameInput {
 	flex-grow: 1;
 	min-width: 0;
 	text-align: left;
 }
 .beepboxEditor .hubGrid {
-	flex-grow: 1;
-	overflow-y: auto;
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
 	grid-auto-rows: min-content;
-	gap: 10px;
+	gap: 16px;
 	padding: 2px;
 }
 .beepboxEditor .hubEmpty {
@@ -1565,11 +1749,17 @@ html {
 	display: flex;
 	flex-direction: column;
 	gap: 4px;
-	padding: 6px;
+	padding: 0 0 6px;
 	border-radius: 8px;
 	border: 2px solid ${ColorConfig.uiWidgetBackground};
 	cursor: pointer;
 	min-width: 0;
+	overflow: hidden;
+}
+.beepboxEditor .hubCard .hubPreview {
+	border: none;
+	border-bottom: 2px solid ${ColorConfig.uiWidgetBackground};
+	border-radius: 0;
 }
 .beepboxEditor .hubCard:hover {
 	border-color: ${ColorConfig.uiWidgetFocus};
@@ -1589,9 +1779,7 @@ html {
 .beepboxEditor .hubThumbnail {
 	display: block;
 	width: 100%;
-	height: 64px;
-	border-radius: 4px;
-	background: ${ColorConfig.editorBackground};
+	height: 100%;
 }
 .beepboxEditor .hubCardRow {
 	display: flex;
@@ -1599,6 +1787,7 @@ html {
 	justify-content: space-between;
 	gap: 4px;
 	min-width: 0;
+	padding: 0 8px;
 	font-size: 0.85em;
 }
 .beepboxEditor .hubCardTitle {
@@ -1911,6 +2100,34 @@ li.select2-results__option[role=group] > strong:hover {
 	  position: absolute;
 	  top: -6px;
 	  width: 0;
+	}
+
+	.beepboxEditor .hubTopBar {
+		flex-wrap: wrap;
+		gap: 8px;
+		padding: 8px;
+	}
+	.beepboxEditor .hubBackButton span, .beepboxEditor .hubLogo {
+		display: none;
+	}
+	.beepboxEditor input.hubSearch {
+		margin: 0;
+	}
+	.beepboxEditor .hubMain {
+		flex-direction: column;
+		gap: 12px;
+		padding: 12px 8px;
+	}
+	.beepboxEditor .hubSidebar {
+		position: static;
+		width: auto;
+		align-self: stretch;
+		flex-direction: row;
+		overflow-x: auto;
+	}
+	.beepboxEditor .hubGrid {
+		grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+		gap: 10px;
 	}
 }
 

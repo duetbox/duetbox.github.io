@@ -8,7 +8,8 @@
 //   users/<uid>/pinned         the project to open instead of the hub
 // Templates are projects marked as templates, listed separately in the hub.
 
-import { Song } from "../synth/synth";
+import { Config } from "../synth/SynthConfig";
+import { NotePin, Pattern, Song } from "../synth/synth";
 import { AccountUser, databaseUrl } from "./Account";
 
 export interface ProjectInfo {
@@ -21,8 +22,16 @@ export interface ProjectInfo {
 	created: number;
 	updated: number;
 	template: boolean;
-	/** The thumbnail, see describeSong. */
-	grid: string;
+	/** The pattern shown on the project's card, which can be changed from the track editor. */
+	thumbnailSource: ThumbnailSource;
+	/** A drawing of that pattern, see describeThumbnail. */
+	thumbnail: string;
+}
+
+export interface ThumbnailSource {
+	readonly channel: number;
+	/** The pattern's number as shown in the track editor, counting from 1. */
+	readonly pattern: number;
 }
 
 export interface FolderInfo {
@@ -37,34 +46,31 @@ export interface HubData {
 	pinned: string | null;
 }
 
-/** Longer songs are squeezed into this many thumbnail columns. */
-const thumbnailColumns: number = 32;
-const thumbnailRows: number = 16;
+export const defaultThumbnailSource: ThumbnailSource = { channel: 0, pattern: 1 };
 
 /**
- * Summarizes a song for the hub. The thumbnail is "<pitch rows>:<rows>", with one row of 0s and
- * 1s per channel (pitch channels first, then noise channels) marking the bars that have notes.
+ * Draws a pattern for the hub, as "<kind><color>:<length>:<segments>". The kind is "p" (pitch),
+ * "n" (noise) or "m" (mod) and the color is the channel's number among channels of its kind.
+ * Segments are "<start>,<end>,<pitch at start>,<pitch at end>" in parts of a beat, separated by
+ * ";", one for each stretch of a note between two of its pins, so pitch bends show.
  */
-export function describeSong(song: Song): { title: string, grid: string } {
-	const columns: number = Math.min(song.barCount, thumbnailColumns);
-	const pitchRows: number = Math.min(song.pitchChannelCount, thumbnailRows);
-	const noiseRows: number = Math.min(song.noiseChannelCount, thumbnailRows - pitchRows);
-	const rows: string[] = [];
-	for (let row: number = 0; row < pitchRows + noiseRows; row++) {
-		const channel: number = row < pitchRows ? row : song.pitchChannelCount + row - pitchRows;
-		let cells: string = "";
-		for (let column: number = 0; column < columns; column++) {
-			const end: number = Math.floor((column + 1) * song.barCount / columns);
-			let hasNotes: boolean = false;
-			for (let bar: number = Math.floor(column * song.barCount / columns); bar < end && !hasNotes; bar++) {
-				const pattern = song.getPattern(channel, bar);
-				hasNotes = pattern != null && pattern.notes.length > 0;
+export function describeThumbnail(song: Song, source: ThumbnailSource): string {
+	const channel: number = Math.min(source.channel, song.getChannelCount() - 1);
+	const kind: string = song.getChannelIsMod(channel) ? "m" : song.getChannelIsNoise(channel) ? "n" : "p";
+	const color: number = kind == "p" ? channel : kind == "n" ? channel - song.pitchChannelCount : channel - song.pitchChannelCount - song.noiseChannelCount;
+	const segments: string[] = [];
+	const pattern: Pattern | undefined = song.channels[channel].patterns[source.pattern - 1];
+	for (const note of pattern?.notes ?? []) {
+		for (const pitch of note.pitches) {
+			for (let pin: number = 1; pin < note.pins.length; pin++) {
+				const from: NotePin = note.pins[pin - 1];
+				const to: NotePin = note.pins[pin];
+				if (to.time == from.time) continue;
+				segments.push([note.start + from.time, note.start + to.time, pitch + from.interval, pitch + to.interval].join(","));
 			}
-			cells += hasNotes ? "1" : "0";
 		}
-		rows.push(cells);
 	}
-	return { title: song.title, grid: pitchRows + ":" + rows.join("/") };
+	return kind + color + ":" + (song.beatsPerBar * Config.partsPerBeat) + ":" + segments.join(";");
 }
 
 export function newId(): string {
@@ -73,6 +79,8 @@ export function newId(): string {
 
 /** How projects and folders are stored; the database rules only accept these shapes. */
 type StoredProject = Omit<ProjectInfo, "id">;
+/** Projects saved before thumbnails showed patterns don't have one until they're saved again. */
+type LoadedProject = Omit<StoredProject, "thumbnailSource" | "thumbnail"> & Partial<Pick<StoredProject, "thumbnailSource" | "thumbnail">>;
 type StoredFolder = Omit<FolderInfo, "id">;
 
 async function request(user: AccountUser, path: string, method: string, body?: unknown): Promise<unknown> {
@@ -98,16 +106,25 @@ export async function loadHub(user: AccountUser): Promise<HubData> {
 		request(user, "pinned", "GET"),
 	]);
 	// Missing nodes come back as null.
-	const storedProjects: Record<string, StoredProject> = (projectData ?? {}) as Record<string, StoredProject>;
+	const storedProjects: Record<string, LoadedProject> = (projectData ?? {}) as Record<string, LoadedProject>;
 	const storedFolders: Record<string, StoredFolder> = (folderData ?? {}) as Record<string, StoredFolder>;
 	const folders: FolderInfo[] = Object.keys(storedFolders).map((id: string) => ({ id, ...storedFolders[id] }));
-	const projects: ProjectInfo[] = Object.keys(storedProjects).map((id: string) => ({ id, ...storedProjects[id] }));
+	const projects: ProjectInfo[] = Object.keys(storedProjects).map((id: string) => {
+		const { title, folder, order, created, updated, template, thumbnailSource, thumbnail } = storedProjects[id];
+		return { id, title, folder, order, created, updated, template, thumbnailSource: thumbnailSource ?? defaultThumbnailSource, thumbnail: thumbnail ?? "" };
+	});
 	return { projects, folders, pinned: typeof pinned == "string" ? pinned : null };
 }
 
 export async function getPinnedProjectId(user: AccountUser): Promise<string | null> {
 	const pinned: unknown = await request(user, "pinned", "GET");
 	return typeof pinned == "string" ? pinned : null;
+}
+
+/** Reads which pattern a project shows on its card. */
+export async function loadThumbnailSource(user: AccountUser, id: string): Promise<ThumbnailSource> {
+	const project: unknown = await request(user, "projects/" + id, "GET");
+	return (project as LoadedProject | null)?.thumbnailSource ?? defaultThumbnailSource;
 }
 
 export async function loadProjectSong(user: AccountUser, id: string): Promise<string> {
@@ -117,22 +134,24 @@ export async function loadProjectSong(user: AccountUser, id: string): Promise<st
 }
 
 /** Saves a new project, using the title inside the song. */
-export async function createProject(user: AccountUser, song: string, folder: string, order: number, template: boolean): Promise<ProjectInfo> {
-	const { title, grid } = describeSong(new Song(song));
+export async function createProject(user: AccountUser, song: string, folder: string, order: number, template: boolean, thumbnailSource: ThumbnailSource): Promise<ProjectInfo> {
+	const parsed: Song = new Song(song);
 	const now: number = Date.now();
-	const project: ProjectInfo = { id: newId(), title, folder, order, created: now, updated: now, template, grid };
+	const project: ProjectInfo = { id: newId(), title: parsed.title, folder, order, created: now, updated: now, template, thumbnailSource, thumbnail: describeThumbnail(parsed, thumbnailSource) };
 	const { id, ...fields } = project;
 	await updateHub(user, { ["projects/" + id]: fields, ["songs/" + id]: song });
 	return project;
 }
 
 /** Saves a project's song, along with what the hub shows about it. `parsed` is the same song. */
-export async function saveProjectSong(user: AccountUser, id: string, song: string, parsed: Song): Promise<void> {
-	const { title, grid } = describeSong(parsed);
+export async function saveProjectSong(user: AccountUser, id: string, song: string, parsed: Song, thumbnailSource: ThumbnailSource): Promise<void> {
 	await updateHub(user, {
 		["songs/" + id]: song,
-		["projects/" + id + "/title"]: title,
-		["projects/" + id + "/grid"]: grid,
+		["projects/" + id + "/title"]: parsed.title,
+		["projects/" + id + "/thumbnailSource"]: thumbnailSource,
+		["projects/" + id + "/thumbnail"]: describeThumbnail(parsed, thumbnailSource),
+		// Drawn as a grid of bars before thumbnails showed patterns.
+		["projects/" + id + "/grid"]: null,
 		["projects/" + id + "/updated"]: Date.now(),
 	});
 }
@@ -141,12 +160,12 @@ export async function saveProjectSong(user: AccountUser, id: string, song: strin
 export async function copyProject(user: AccountUser, project: ProjectInfo, title: string, folder: string, order: number, template: boolean): Promise<ProjectInfo> {
 	const song: Song = new Song(await loadProjectSong(user, project.id));
 	song.title = title;
-	return createProject(user, song.toBase64String(), folder, order, template);
+	return createProject(user, song.toBase64String(), folder, order, template, project.thumbnailSource);
 }
 
 /** Renames a project that isn't open, changing the title saved in the song too. */
 export async function renameProject(user: AccountUser, project: ProjectInfo, title: string): Promise<void> {
 	const song: Song = new Song(await loadProjectSong(user, project.id));
 	song.title = title;
-	await saveProjectSong(user, project.id, song.toBase64String(), song);
+	await saveProjectSong(user, project.id, song.toBase64String(), song, project.thumbnailSource);
 }

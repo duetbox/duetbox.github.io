@@ -79,6 +79,7 @@ export class TrackEditor {
 		document.addEventListener("mouseup", this._whenMouseReleased);
 		this._svg.addEventListener("mouseover", this._whenMouseOver);
 		this._svg.addEventListener("mouseout", this._whenMouseOut);
+		this._svg.addEventListener("contextmenu", this._whenContextMenu);
 			
 		this._select.addEventListener("change", this._whenSelectChanged);
 		this._select.addEventListener("touchstart", this._whenSelectPressed);
@@ -226,6 +227,17 @@ export class TrackEditor {
 	private _whenMouseOut = (event: MouseEvent): void => {
 		if (!this._mouseOver) return;
 		this._mouseOver = false;
+	}
+
+	/** Right-clicking a pattern makes it the thumbnail of the open Song Hub project. */
+	private _whenContextMenu = (event: MouseEvent): void => {
+		// On a Mac, control-clicking opens this menu too, but that's a different gesture.
+		if (event.ctrlKey) return;
+		this._updateMousePos(event);
+		if (this._mouseY < Config.barEditorHeight) return;
+		const pattern: number = this._doc.song.channels[this._mouseChannel].bars[this._mouseBar];
+		if (pattern == 0) return;
+		if (this._songEditor.setHubThumbnail(this._mouseChannel, pattern)) event.preventDefault();
 	}
 		
 	private _updateMousePos(event: MouseEvent): void {

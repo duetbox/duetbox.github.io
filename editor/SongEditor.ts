@@ -55,10 +55,10 @@ import { SampleLoadingStatusPrompt } from "./SampleLoadingStatusPrompt";
 import { AddSamplesPrompt } from "./AddSamplesPrompt";
 import { ShortenerConfigPrompt } from "./ShortenerConfigPrompt";
 import { SongLinkPrompt } from "./SongLinkPrompt";
-import { HubPrompt } from "./HubPrompt";
+import { HubPrompt, drawAccountPicture } from "./HubPrompt";
 import { ProjectSession } from "./ProjectSession";
-import { AccountUser, getSignedInUser } from "./Account";
-import { getPinnedProjectId, loadProjectSong } from "./Projects";
+import { AccountUser, getSignedInUser, prepareSignIn, signIn } from "./Account";
+import { ThumbnailSource, getPinnedProjectId, loadProjectSong, loadThumbnailSource } from "./Projects";
 import { DuetController, DuetSession } from "./DuetSession";
 import { DuetPrompt, duetStatusColor, duetStatusText } from "./DuetPrompt";
 import { DuetPointerOverlay, markDuetAnchor } from "./DuetPointers";
@@ -1277,7 +1277,15 @@ export class SongEditor {
     private readonly _duetButton: HTMLButtonElement = button({ class: "duetButton", title: "Edit this song with friends in real time" }, this._duetStatusDot, this._duetButtonLabel);
     private readonly _projects: ProjectSession = new ProjectSession(this._doc);
     private readonly _hubStatus: HTMLSpanElement = span({ class: "hubSaveStatus" });
-    private readonly _hubButton: HTMLButtonElement = button({ class: "hubButton", title: "Your projects and templates" }, span("Song Hub"), this._hubStatus);
+    private readonly _hubButton: HTMLButtonElement = button({ class: "hubNavButton", title: "Your projects and templates" },
+        SVG.svg({ width: "14", height: "14", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "3", "stroke-linecap": "round", "stroke-linejoin": "round" },
+            SVG.path({ d: "M15 18l-6-6 6-6" }),
+        ),
+        span("Song Hub"),
+    );
+    private readonly _accountButton: HTMLButtonElement = button({ class: "accountButton" });
+    /** The user the account button shows, or undefined before it's first drawn. */
+    private _renderedAccountUser: AccountUser | null | undefined = undefined;
     private readonly _songLinkButton: HTMLButtonElement = button({ class: "songLinkButton", title: "Create a short link to this song" },
         SVG.svg({ width: "16", height: "16", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2.5", "stroke-linecap": "round", "stroke-linejoin": "round" },
             SVG.path({ d: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7" }),
@@ -1295,7 +1303,6 @@ export class SongEditor {
         div({ class: "selectContainer menu preferences" },
             this._optionsMenu,
         ),
-        this._hubButton,
         this._duetButton,
     );
 
@@ -1358,6 +1365,7 @@ export class SongEditor {
         this._modulatorGroup);
     public readonly _settingsArea: HTMLDivElement = div({ class: "settings-area noSelection" },
         div({ class: "version-area" },
+            div({ class: "hubNavRow" }, this._hubButton, this._hubStatus, this._accountButton),
             div({ class: "songTitleRow", style: `margin: 3px 0; color: ${ColorConfig.secondaryText};` },
                 this._songTitleInputBox.input,
                 this._songLinkButton,
@@ -1597,7 +1605,12 @@ export class SongEditor {
         this._duetButton.addEventListener("click", () => this._openPrompt("duet"));
         this._songLinkButton.addEventListener("click", () => this._openPrompt("songLink"));
         this._hubButton.addEventListener("click", () => this._openPrompt("hub"));
+        // Loading the sign-in code early lets the popup open right away when clicked.
+        this._accountButton.addEventListener("pointerenter", this._prepareSignIn);
+        this._accountButton.addEventListener("focus", this._prepareSignIn);
+        this._accountButton.addEventListener("click", this._whenAccountButtonClicked);
         this._projects.onChange = this._renderHubButton;
+        this._renderHubButton();
         this._duet.listen(this._renderDuetButton);
         this._renderDuetButton();
         this._duetPointers = new DuetPointerOverlay(this.mainLayer);
@@ -2089,6 +2102,48 @@ export class SongEditor {
         }
         if (this._hubStatus.textContent != status) this._hubStatus.textContent = status;
         this._hubStatus.classList.toggle("failed", status == "Not saved");
+
+        const user: AccountUser | null = this._projects.user;
+        if (user === this._renderedAccountUser) return;
+        this._renderedAccountUser = user;
+        if (user == null) {
+            this._accountButton.replaceChildren("Log in");
+            this._accountButton.title = "Sign in with Google to keep your songs in the Song Hub";
+        } else {
+            this._accountButton.replaceChildren(drawAccountPicture(user));
+            this._accountButton.title = (user.displayName ?? user.email ?? "Your account") + " — open the Song Hub";
+        }
+        this._accountButton.classList.toggle("signedIn", user != null);
+    }
+
+    private _prepareSignIn = (): void => {
+        if (this._projects.user == null) prepareSignIn();
+    }
+
+    private _whenAccountButtonClicked = async (): Promise<void> => {
+        if (this._projects.user != null) {
+            this._openPrompt("hub");
+            return;
+        }
+        this._accountButton.disabled = true;
+        try {
+            this._projects.setUser(await signIn());
+        } catch (error) {
+            // Closing the popup isn't worth a message.
+            console.error(error);
+        } finally {
+            this._accountButton.disabled = false;
+        }
+    }
+
+    /**
+     * Makes a pattern the thumbnail of the open hub project, returning whether there is one.
+     * `pattern` counts from 1, like the track editor shows.
+     */
+    public setHubThumbnail(channel: number, pattern: number): boolean {
+        if (!this._projects.active) return false;
+        this._projects.setThumbnailSource({ channel, pattern }).catch((error: unknown) => console.error(error));
+        return true;
     }
 
     /**
@@ -2112,7 +2167,8 @@ export class SongEditor {
             const pinned: string | null = await getPinnedProjectId(user);
             if (pinned != null) {
                 const song: string = await loadProjectSong(user, pinned);
-                if (this._doc.prompt == null) this._projects.open(pinned, song);
+                const thumbnailSource: ThumbnailSource = await loadThumbnailSource(user, pinned);
+                if (this._doc.prompt == null) this._projects.open(pinned, song, thumbnailSource);
                 return;
             }
         } catch (error) {
