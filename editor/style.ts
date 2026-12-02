@@ -1579,6 +1579,9 @@ html {
 	padding: 14px max(16px, calc((100% - 1100px) / 2));
 	background: ${ColorConfig.uiWidgetBackground};
 }
+.beepboxEditor .hubStart.dropTarget {
+	box-shadow: inset 0 0 0 2px ${ColorConfig.hoverPreview};
+}
 .beepboxEditor .hubStartHeading {
 	display: flex;
 	gap: 0.5em;
@@ -1588,9 +1591,9 @@ html {
 	display: flex;
 	gap: 14px;
 	overflow-x: auto;
-	padding-bottom: 4px;
+	padding: 0 4px 4px;
 }
-.beepboxEditor button.hubStartTile {
+.beepboxEditor .hubStartTile {
 	flex-shrink: 0;
 	width: 140px;
 	height: auto;
@@ -1600,9 +1603,27 @@ html {
 	gap: 6px;
 	background: transparent;
 	text-align: left;
+	border-radius: 6px;
+	cursor: pointer;
 }
-.beepboxEditor button.hubStartTile:hover .hubPreview, .beepboxEditor button.hubStartTile:focus .hubPreview {
+.beepboxEditor .hubStartTile:hover .hubPreview, .beepboxEditor .hubStartTile:focus .hubPreview {
 	border-color: ${ColorConfig.hoverPreview};
+}
+.beepboxEditor .hubStartTile.dragging {
+	opacity: 0.4;
+}
+.beepboxEditor .hubStartTile.dropBefore {
+	box-shadow: -4px 0 0 ${ColorConfig.hoverPreview};
+}
+.beepboxEditor .hubStartTile.dropAfter {
+	box-shadow: 4px 0 0 ${ColorConfig.hoverPreview};
+}
+.beepboxEditor .hubStartRow {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 4px;
+	min-width: 0;
 }
 .beepboxEditor .hubStartLabel {
 	max-width: 100%;
@@ -1610,6 +1631,12 @@ html {
 	text-overflow: ellipsis;
 	white-space: nowrap;
 	font-size: 0.9em;
+}
+.beepboxEditor .hubStartHint {
+	align-self: center;
+	max-width: 260px;
+	margin: 0 0 0 6px;
+	font-size: 0.85em;
 }
 .beepboxEditor .hubPreview {
 	box-sizing: border-box;

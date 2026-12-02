@@ -51,13 +51,14 @@ The **Song Hub** button next to it opens the hub, a full page listing all your s
 
 - **Projects** are saved automatically about 2 seconds after you stop editing; next to the Song Hub button it shows *Saving…*, *Saved*, or *Not saved*.
   Loading a different song (a file, a link, a duet room) stops saving until you open a project again.
-- The strip at the top of the hub starts a new project from a blank song, the song in the editor, or a template. The search box finds projects and templates by name.
+- The "Start a new song" strip at the top of the hub starts a new project from a blank song, the song in the editor, or one of your **templates**, which live in that strip. Its **⋯** menu edits, renames, or deletes a template. The search box finds projects and templates by name.
 - Each card's thumbnail shows pattern 1 of the first channel. To show a different pattern, right-click it in the track editor while the project is open.
 - The **⋯** menu on a card renames, copies, deletes, pins, or turns a project into a template (or back). The profile picture in the hub's corner signs out.
 - **Folders** in the sidebar can be created, renamed, deleted (their projects move back to Projects), and reordered by dragging.
-  Drag a card onto another card to reorder it, or onto a folder, Projects, or Templates to move it.
+  Drag a card onto another card to reorder it, onto a folder or Projects to move it, or onto the strip to turn it into a template.
 - **Pinned** project: when you visit DuetBox, it opens your pinned project. Without one, it opens the hub.
   Song URLs, song links, duet invites, and reloads still open what they point to.
+- Hovering over a card starts downloading its song, so it opens right away when clicked.
 
 Projects are stored under `users/<uid>/` in the same database, readable and writable only by their owner.
 

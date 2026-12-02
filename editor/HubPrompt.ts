@@ -19,7 +19,7 @@ const { button, div, img, input, option, p, select, span } = HTML;
 
 /** The section listing projects that aren't in a folder. */
 const looseSection: string = "";
-/** The section listing templates. Folder ids are letters and digits, so they can't be this. */
+/** The section of templates, which are shown in the "Start a new song" strip rather than a tab. Folder ids are letters and digits, so they can't be this. */
 const templatesSection: string = "*templates";
 /** Song titles are limited to this many characters, see ChangeSongTitle. */
 const maxTitleLength: number = 30;
@@ -104,6 +104,8 @@ export class HubPrompt implements Prompt {
 	private _dragged: Dragged | null = null;
 	/** Shown under the projects until the next action, e.g. when saving a change failed. */
 	private _error: string = "";
+	/** Songs downloaded since the pointer went over their cards, by project id, so they open sooner when clicked. */
+	private readonly _songLoads: Record<string, Promise<string>> = {};
 
 	constructor(private readonly _doc: SongDocument, private readonly _session: ProjectSession) {
 		this._backButton.addEventListener("click", this._close);
@@ -205,7 +207,7 @@ export class HubPrompt implements Prompt {
 			return;
 		}
 		if (this._closed) return;
-		if (this._section != looseSection && this._section != templatesSection && !this._data.folders.some((folder: FolderInfo) => folder.id == this._section)) {
+		if (this._section != looseSection && !this._data.folders.some((folder: FolderInfo) => folder.id == this._section)) {
 			this._section = looseSection;
 		}
 		this._render();
@@ -272,7 +274,6 @@ export class HubPrompt implements Prompt {
 		for (const folder of data.folders.slice().sort(byOrder)) {
 			sidebar.appendChild(this._sectionTab(folder.id, folder.name, folder));
 		}
-		sidebar.appendChild(this._sectionTab(templatesSection, "Templates", null));
 		const newFolderButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "+ New folder");
 		newFolderButton.addEventListener("click", this._createFolder);
 		sidebar.appendChild(newFolderButton);
@@ -285,7 +286,6 @@ export class HubPrompt implements Prompt {
 		for (const project of projects) grid.appendChild(this._card(project, query == ""));
 		if (projects.length == 0) {
 			grid.appendChild(p({ class: "hubDim hubEmpty" }, query != "" ? "No songs match your search."
-				: this._section == templatesSection ? "No templates yet. Start one above, or turn a project into a template from its menu."
 				: "Nothing here yet. Start a song above, or drag one here from another section."));
 		}
 
@@ -311,25 +311,47 @@ export class HubPrompt implements Prompt {
 		));
 	}
 
-	/** The ways to start a song: blank, a copy of the song in the editor, or one of the templates. */
+	/** The ways to start a song: blank, a copy of the song in the editor, or one of the templates, which are only shown here. */
 	private _startBand(): HTMLDivElement {
-		const inTemplates: boolean = this._section == templatesSection;
 		const folder: FolderInfo | undefined = this._data!.folders.find((folder: FolderInfo) => folder.id == this._section);
 		const currentSource: ThumbnailSource = this._session.active ? this._session.thumbnailSource : defaultThumbnailSource;
 		const tiles: HTMLDivElement = div({ class: "hubStartTiles" },
 			this._startTile("blank", "Blank song", div({ class: "hubBlankPreview" }, "+")),
 			this._startTile("current", "Song in the editor", drawThumbnail(describeThumbnail(this._doc.song, currentSource))),
 		);
-		for (const template of this._projectsIn(templatesSection)) {
-			tiles.appendChild(this._startTile(template.id, template.title, drawThumbnail(template.thumbnail)));
+		const templates: ProjectInfo[] = this._projectsIn(templatesSection);
+		for (const template of templates) tiles.appendChild(this._templateTile(template));
+		if (templates.length == 0) {
+			tiles.appendChild(p({ class: "hubDim hubStartHint" }, "To start songs from a template, choose \"Turn into template\" in a song's ⋯ menu, or drag the song here."));
 		}
-		return div({ class: "hubStart" },
+		const band: HTMLDivElement = div({ class: "hubStart" },
 			div({ class: "hubStartHeading" },
-				span(inTemplates ? "Start a new template" : "Start a new song"),
+				span("Start a new song"),
 				folder == undefined ? "" : span({ class: "hubDim" }, "in " + folder.name),
 			),
 			tiles,
 		);
+		// Dropping a song anywhere in the band turns it into a template, after the others.
+		band.addEventListener("dragover", (event: DragEvent) => {
+			const dragged: Dragged | null = this._dragged;
+			if (dragged == null || dragged.kind != "project" || dragged.project.template) return;
+			event.preventDefault();
+			band.classList.add("dropTarget");
+		});
+		band.addEventListener("dragleave", (event: DragEvent) => {
+			if (!band.contains(event.relatedTarget as Node | null)) band.classList.remove("dropTarget");
+		});
+		band.addEventListener("drop", (event: DragEvent) => {
+			event.preventDefault();
+			band.classList.remove("dropTarget");
+			const dragged: Dragged | null = this._dragged;
+			this._dragged = null;
+			// A template tile underneath already handled it.
+			if (dragged == null || dragged.kind != "project" || dragged.project.template) return;
+			this._error = "";
+			this._moveToSection(dragged.project, templatesSection);
+		});
+		return band;
 	}
 
 	private _startTile(choice: string, label: string, preview: Element): HTMLButtonElement {
@@ -338,10 +360,22 @@ export class HubPrompt implements Prompt {
 		return tile;
 	}
 
+	/** Clicking a template starts a song from it; its menu edits it. */
+	private _templateTile(template: ProjectInfo): HTMLDivElement {
+		const label: HTMLSpanElement = span({ class: "hubStartLabel" }, template.title);
+		const tile: HTMLDivElement = div({ class: "hubStartTile", draggable: "true", title: "New song from " + template.title },
+			div({ class: "hubPreview" }, drawThumbnail(template.thumbnail)),
+			div({ class: "hubStartRow" }, label, this._projectMenu(template, label)),
+		);
+		tile.addEventListener("click", () => this._createProject(template.id));
+		this._makeDraggable(tile, template);
+		return tile;
+	}
+
 	private _toolbar(searching: boolean): HTMLDivElement {
 		const data: HubData = this._data!;
 		const folder: FolderInfo | undefined = searching ? undefined : data.folders.find((folder: FolderInfo) => folder.id == this._section);
-		const name: string = searching ? "Search results" : folder != undefined ? folder.name : this._section == templatesSection ? "Templates" : "Projects";
+		const name: string = searching ? "Search results" : folder != undefined ? folder.name : "Projects";
 		const heading: HTMLSpanElement = span({ class: "hubSectionName" }, name);
 		const toolbar: HTMLDivElement = div({ class: "hubToolbar" }, heading);
 		if (folder != undefined) {
@@ -412,25 +446,35 @@ export class HubPrompt implements Prompt {
 		const isOpen: boolean = this._session.active && this._session.projectId == project.id;
 		const isPinned: boolean = data.pinned == project.id;
 		const title: HTMLDivElement = div({ class: "hubCardTitle", title: project.title }, project.title);
-		const menu: HTMLSelectElement = select({ title: "More" },
-			option({ selected: true, disabled: true, hidden: false }, "⋯"),
-			project.template ? option({ value: "use" }, "New project from this") : "",
-			// The open project's title is in the editor, and gets saved from there.
-			isOpen ? option({ disabled: true }, "Rename it in the title box") : option({ value: "rename" }, "Rename"),
-			option({ value: "copy" }, "Make a copy"),
-			option({ value: "pin" }, isPinned ? "Unpin" : "Pin (open on visit)"),
-			option({ value: "template" }, project.template ? "Turn into project" : "Turn into template"),
-			option({ value: "delete" }, "Delete"),
-		);
 		const badges: HTMLSpanElement = span({ class: "hubBadges" });
+		if (project.template) badges.appendChild(span({ class: "hubBadge" }, "Template"));
 		if (isOpen) badges.appendChild(span({ class: "hubBadge" }, "Open"));
 		if (isPinned) badges.appendChild(span({ class: "hubBadge" }, "Pinned"));
 		const card: HTMLDivElement = div({ class: "hubCard" + (isOpen ? " open" : ""), draggable: String(draggable), title: "Open " + project.title },
 			div({ class: "hubPreview" }, drawThumbnail(project.thumbnail)),
-			div({ class: "hubCardRow" }, title, div({ class: "selectContainer menu hubCardMenu" }, menu)),
+			div({ class: "hubCardRow" }, title, this._projectMenu(project, title)),
 			div({ class: "hubCardRow hubDim" }, span("Edited " + new Date(project.updated).toLocaleDateString()), badges),
 		);
+		card.addEventListener("click", () => this._openProject(project));
+		if (!isOpen) card.addEventListener("pointerenter", () => this._loadSong(project));
+		if (draggable) this._makeDraggable(card, project);
+		return card;
+	}
 
+	/** The ⋯ menu of a project or template. `title` is where its name is shown, for renaming. */
+	private _projectMenu(project: ProjectInfo, title: HTMLElement): HTMLDivElement {
+		const isOpen: boolean = this._session.active && this._session.projectId == project.id;
+		const menu: HTMLSelectElement = select({ title: "More" },
+			option({ selected: true, disabled: true, hidden: false }, "⋯"),
+			project.template ? option({ value: "use" }, "New song from this") : "",
+			project.template ? option({ value: "open" }, isOpen ? "Back to editing it" : "Edit template") : "",
+			// The open project's title is in the editor, and gets saved from there.
+			isOpen ? option({ disabled: true }, "Rename it in the title box") : option({ value: "rename" }, "Rename"),
+			option({ value: "copy" }, "Make a copy"),
+			option({ value: "pin" }, this._data!.pinned == project.id ? "Unpin" : "Pin (open on visit)"),
+			option({ value: "template" }, project.template ? "Turn into project" : "Turn into template"),
+			option({ value: "delete" }, "Delete"),
+		);
 		menu.addEventListener("click", (event: Event) => event.stopPropagation());
 		menu.addEventListener("change", () => {
 			const action: string = menu.value;
@@ -438,44 +482,46 @@ export class HubPrompt implements Prompt {
 			this._error = "";
 			switch (action) {
 				case "use": this._createProject(project.id); break;
-				case "rename": this._renameProject(project, title, card); break;
+				case "open": this._openProject(project); break;
+				case "rename": this._renameProject(project, title); break;
 				case "copy": this._copyProject(project); break;
 				case "pin": this._togglePin(project); break;
 				case "template": this._moveToSection(project, project.template ? looseSection : templatesSection); break;
 				case "delete": this._deleteProject(project); break;
 			}
 		});
-		card.addEventListener("click", () => this._openProject(project));
-		if (!draggable) return card;
+		return div({ class: "selectContainer menu hubCardMenu" }, menu);
+	}
 
-		card.addEventListener("dragstart", (event: DragEvent) => {
+	/** Lets a card or template tile be dragged to reorder it, or dropped on to put something next to it. */
+	private _makeDraggable(element: HTMLElement, project: ProjectInfo): void {
+		element.addEventListener("dragstart", (event: DragEvent) => {
 			this._dragged = { kind: "project", project };
 			event.dataTransfer!.effectAllowed = "move";
 			event.dataTransfer!.setData("text/plain", project.title);
-			card.classList.add("dragging");
+			element.classList.add("dragging");
 		});
-		card.addEventListener("dragend", () => {
-			card.classList.remove("dragging");
+		element.addEventListener("dragend", () => {
+			element.classList.remove("dragging");
 			this._whenDragEnded();
 		});
-		card.addEventListener("dragover", (event: DragEvent) => {
+		element.addEventListener("dragover", (event: DragEvent) => {
 			const dragged: Dragged | null = this._dragged;
 			if (dragged == null || dragged.kind != "project" || dragged.project == project) return;
 			event.preventDefault();
-			const after: boolean = this._dropsAfter(card, event);
-			card.classList.toggle("dropBefore", !after);
-			card.classList.toggle("dropAfter", after);
+			const after: boolean = this._dropsAfter(element, event);
+			element.classList.toggle("dropBefore", !after);
+			element.classList.toggle("dropAfter", after);
 		});
-		card.addEventListener("dragleave", () => card.classList.remove("dropBefore", "dropAfter"));
-		card.addEventListener("drop", (event: DragEvent) => {
+		element.addEventListener("dragleave", () => element.classList.remove("dropBefore", "dropAfter"));
+		element.addEventListener("drop", (event: DragEvent) => {
 			event.preventDefault();
 			const dragged: Dragged | null = this._dragged;
 			this._dragged = null;
 			if (dragged == null || dragged.kind != "project" || dragged.project == project) return;
 			this._error = "";
-			this._moveProjectNextTo(dragged.project, project, this._dropsAfter(card, event));
+			this._moveProjectNextTo(dragged.project, project, this._dropsAfter(element, event));
 		});
-		return card;
 	}
 
 	/** Whether something dropped at the event's position goes after the card rather than before it. */
@@ -540,12 +586,14 @@ export class HubPrompt implements Prompt {
 		box.addEventListener("blur", () => finish(true));
 	}
 
-	private _renameProject(project: ProjectInfo, title: HTMLElement, card: HTMLElement): void {
-		this._editName(title, project.title, maxTitleLength, card, async (name: string) => {
+	private _renameProject(project: ProjectInfo, title: HTMLElement): void {
+		this._editName(title, project.title, maxTitleLength, title.closest<HTMLElement>("[draggable]"), async (name: string) => {
 			project.title = name;
 			this._render();
 			try {
 				await renameProject(this._user!, project, name);
+				// The title is saved inside the song.
+				delete this._songLoads[project.id];
 			} catch (error) {
 				this._fail(error);
 			}
@@ -592,10 +640,9 @@ export class HubPrompt implements Prompt {
 	/** `choice` is "blank", "current" (the song in the editor), or a template's id. */
 	private async _createProject(choice: string): Promise<void> {
 		const user: AccountUser = this._user!;
-		const section: string = this._section;
-		const template: boolean = section == templatesSection;
-		const folder: string = template ? looseSection : section;
-		const projects: ProjectInfo[] = this._projectsIn(section);
+		// Templates are made by turning projects into them, so new songs are always projects.
+		const folder: string = this._section;
+		const projects: ProjectInfo[] = this._projectsIn(folder);
 		// New projects go first.
 		const order: number = projects.length == 0 ? 0 : projects[0].order - 1;
 		this._error = "";
@@ -606,17 +653,17 @@ export class HubPrompt implements Prompt {
 				const song: string = this._doc.song.toBase64String();
 				// Keep the thumbnail chosen for the project the song came from.
 				const thumbnailSource: ThumbnailSource = this._session.active ? this._session.thumbnailSource : defaultThumbnailSource;
-				project = await createProject(user, song, folder, order, template, thumbnailSource);
-				// Keep saving the song in the editor to its new project. Templates are only edited when opened.
-				if (!template) this._session.attach(project.id, song, thumbnailSource);
+				project = await createProject(user, song, folder, order, false, thumbnailSource);
+				// Keep saving the song in the editor to its new project.
+				this._session.attach(project.id, song, thumbnailSource);
 			} else if (choice == "blank") {
 				const song: Song = new Song();
 				setDefaultInstruments(song);
 				song.scale = this._doc.prefs.defaultScale;
-				project = await createProject(user, song.toBase64String(), folder, order, template, defaultThumbnailSource);
+				project = await createProject(user, song.toBase64String(), folder, order, false, defaultThumbnailSource);
 			} else {
 				const source: ProjectInfo = this._data!.projects.find((project: ProjectInfo) => project.id == choice)!;
-				project = await copyProject(user, source, source.title, folder, order, template);
+				project = await copyProject(user, source, source.title, folder, order, false);
 			}
 			if (this._closed) return;
 			this._data!.projects.push(project);
@@ -637,9 +684,8 @@ export class HubPrompt implements Prompt {
 		}
 		this._showMessage("Opening " + project.title + "…");
 		try {
-			// Finish saving the song being replaced.
-			await this._session.flush();
-			const song: string = await loadProjectSong(this._user!, project.id);
+			// Finish saving the song being replaced while downloading the new one.
+			const [, song] = await Promise.all([this._session.flush(), this._loadSong(project)]);
 			if (this._closed) return;
 			this._session.open(project.id, song, project.thumbnailSource);
 			// Projects saved before thumbnails showed patterns get one right away.
@@ -647,6 +693,17 @@ export class HubPrompt implements Prompt {
 		} catch (error) {
 			this._fail(error);
 		}
+	}
+
+	private _loadSong(project: ProjectInfo): Promise<string> {
+		let load: Promise<string> | undefined = this._songLoads[project.id];
+		if (load == undefined) {
+			load = loadProjectSong(this._user!, project.id);
+			this._songLoads[project.id] = load;
+			// Try again next time. Opening the project reports the error.
+			load.catch(() => delete this._songLoads[project.id]);
+		}
+		return load;
 	}
 
 	private _createFolder = (): void => {

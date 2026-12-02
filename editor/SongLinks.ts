@@ -58,4 +58,7 @@ export async function openSongLink(doc: SongDocument, id: string): Promise<void>
 	}
 	doc.goBackToStart();
 	doc.record(new ChangeSong(doc, song), false, true);
+	// The editor only redraws after input events, and the song arrived after a download.
+	doc.notifier.changed();
+	doc.notifier.notifyWatchers();
 }

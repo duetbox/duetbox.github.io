@@ -92,6 +92,9 @@ export class ProjectSession {
 		// The new song identity is only assigned when the history entry is written.
 		this._doc.flushPendingHistory();
 		this.attach(projectId, this._doc.song.toBase64String(), thumbnailSource);
+		// The editor only redraws after input events, and the song arrived after a download.
+		this._doc.notifier.changed();
+		this._doc.notifier.notifyWatchers();
 	}
 
 	/** Starts saving the song in the editor to a project, which currently holds `savedSong`. */
