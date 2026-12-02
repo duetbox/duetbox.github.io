@@ -12,6 +12,63 @@
 				".read": "auth != null && auth.uid == $uid",
 				".write": "auth != null && auth.uid == $uid"
 			}
+		},
+		"shared": {
+			"$folder": {
+				".write": "auth != null && (data.exists() ? !newData.exists() && data.child('members/' + auth.uid + '/role').val() == 'owner' : newData.child('members/' + auth.uid + '/role').val() == 'owner')",
+				"info": {
+					".read": "auth != null && root.child('shared/' + $folder + '/members/' + auth.uid).exists()",
+					".write": "auth != null && root.child('shared/' + $folder + '/members/' + auth.uid + '/role').val() == 'owner'",
+					".validate": "newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('name').val().length <= 40"
+				},
+				"members": {
+					".read": "auth != null && root.child('shared/' + $folder + '/members/' + auth.uid).exists()",
+					"$uid": {
+						".write": "auth != null && ((root.child('shared/' + $folder + '/members/' + auth.uid + '/role').val() == 'owner' && $uid != auth.uid && newData.child('role').val() != 'owner') || (auth.uid == $uid && !newData.exists() && data.child('role').val() != 'owner') || (auth.uid == $uid && !data.exists() && ((auth.token.email_verified == true && root.child('shared/' + $folder + '/invited/' + auth.token.email.toLowerCase().replace('.', ',')).val() == newData.child('role').val()) || (newData.parent().parent().parent().parent().child('users/' + $uid + '/shared/' + $folder + '/code').isString() && root.child('links/' + newData.parent().parent().parent().parent().child('users/' + $uid + '/shared/' + $folder + '/code').val() + '/folder').val() == $folder && root.child('links/' + newData.parent().parent().parent().parent().child('users/' + $uid + '/shared/' + $folder + '/code').val() + '/role').val() == newData.child('role').val()))))",
+						".validate": "newData.hasChildren(['role', 'name', 'email']) && (newData.child('role').val() == 'owner' || newData.child('role').val() == 'editor' || newData.child('role').val() == 'viewer')"
+					}
+				},
+				"link": {
+					".read": "auth != null && root.child('shared/' + $folder + '/members/' + auth.uid + '/role').val() == 'owner'",
+					".write": "auth != null && root.child('shared/' + $folder + '/members/' + auth.uid + '/role').val() == 'owner'",
+					".validate": "newData.isString()"
+				},
+				"invited": {
+					".read": "auth != null && root.child('shared/' + $folder + '/members/' + auth.uid + '/role').val() == 'owner'",
+					"$email": {
+						".write": "auth != null && (root.child('shared/' + $folder + '/members/' + auth.uid + '/role').val() == 'owner' || (!newData.exists() && auth.token.email_verified == true && $email == auth.token.email.toLowerCase().replace('.', ',')))",
+						".validate": "newData.val() == 'editor' || newData.val() == 'viewer'"
+					}
+				},
+				"folders": {
+					".read": "auth != null && root.child('shared/' + $folder + '/members/' + auth.uid).exists()",
+					".write": "auth != null && root.child('shared/' + $folder + '/members/' + auth.uid).exists() && root.child('shared/' + $folder + '/members/' + auth.uid + '/role').val() != 'viewer'"
+				},
+				"projects": {
+					".read": "auth != null && root.child('shared/' + $folder + '/members/' + auth.uid).exists()",
+					".write": "auth != null && root.child('shared/' + $folder + '/members/' + auth.uid).exists() && root.child('shared/' + $folder + '/members/' + auth.uid + '/role').val() != 'viewer'"
+				},
+				"songs": {
+					".read": "auth != null && root.child('shared/' + $folder + '/members/' + auth.uid).exists()",
+					".write": "auth != null && root.child('shared/' + $folder + '/members/' + auth.uid).exists() && root.child('shared/' + $folder + '/members/' + auth.uid + '/role').val() != 'viewer'"
+				}
+			}
+		},
+		"links": {
+			"$code": {
+				".read": "auth != null",
+				".write": "auth != null && (!data.exists() || root.child('shared/' + data.child('folder').val() + '/members/' + auth.uid + '/role').val() == 'owner') && (!newData.exists() || newData.parent().parent().child('shared/' + newData.child('folder').val() + '/members/' + auth.uid + '/role').val() == 'owner')",
+				".validate": "newData.hasChildren(['folder', 'role']) && (newData.child('role').val() == 'editor' || newData.child('role').val() == 'viewer')"
+			}
+		},
+		"invites": {
+			"$email": {
+				".read": "auth != null && auth.token.email_verified == true && $email == auth.token.email.toLowerCase().replace('.', ',')",
+				"$folder": {
+					".write": "auth != null && (root.child('shared/' + $folder + '/members/' + auth.uid + '/role').val() == 'owner' || (!newData.exists() && auth.token.email_verified == true && $email == auth.token.email.toLowerCase().replace('.', ',')))",
+					".validate": "newData.hasChildren(['name', 'from', 'role']) && (newData.child('role').val() == 'editor' || newData.child('role').val() == 'viewer')"
+				}
+			}
 		}
 	}
 }

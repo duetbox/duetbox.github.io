@@ -55,19 +55,29 @@ The **Song Hub** button next to it opens the hub, a full page listing all your s
 - Each card's thumbnail shows pattern 1 of the first channel. To show a different pattern, right-click it in the track editor while the project is open, and confirm.
 - The **⋯** menu on a card renames, copies, deletes, pins, downloads as a `.json` file, or turns a project into a template (or back). The profile picture in the hub's corner signs out.
 - **Import .json** (or dropping `.json` song files anywhere on the hub) makes a project from each file in the folder being shown. These are the same files as *File > Export* and *File > Import*.
-- **Folders** in the sidebar can be created, renamed, deleted (their projects move back to Projects), and reordered by dragging.
-  Drag a card onto another card to reorder it, onto a folder or Projects to move it, or onto the strip to turn it into a template.
+- **Folders** work like a file explorer: they show as tiles among the cards, and opening one shows what's inside, with a path bar (Projects › Band › Demos) and a back button above.
+  **New folder** makes a folder in the one being shown, so folders can be nested. A folder's **⋯** menu renames or deletes it (with everything in it).
+  Drag a card onto another card to reorder it, onto a folder tile or a part of the path bar to move it there, or onto the strip to turn it into a template. Folders can be dragged into other folders the same way.
+- **Shared folders** (**New shared folder**, at the top level or in your own folders) are shared between several accounts. Folders made inside one are shared too.
+  Its **Share…** menu item (or the **Share** button while it's open) invites people:
+  - **By email**: type someone's Google account email. The invitation waits at the top of their hub until they accept or decline it.
+  - **By link**: copy the folder's invite link. Anyone signed in who opens it joins the folder. **Reset link** makes a new one; people who already joined stay.
+
+  The owner chooses whether each member (and people joining by link) **can edit** or **can view**. Viewers can open songs and copy them into their own projects, but can't change anything; songs they open show *View only* and aren't saved.
+  Only the owner can rename the folder, remove members, or delete it for everyone; other members can **Leave**. Each member chooses which of their own folders a shared folder sits in.
+  Templates and the pinned project are always your own, so moving a project into a shared folder turns it back from a template and unpins it.
 - **Pinned** project: when you visit DuetBox, it opens your pinned project. Without one, it opens the hub.
   Song URLs, song links, duet invites, and reloads still open what they point to.
 - Hovering over a card starts downloading its song, so it opens right away when clicked.
 
-Projects are stored under `users/<uid>/` in the same database, readable and writable only by their owner.
+Your own projects and folders are stored under `users/<uid>/` in the same database, readable and writable only by you.
+Shared folders are stored under `shared/<folder id>/`, readable by their members and writable by their editors; invite links are under `links/` and email invitations under `invites/`.
 
 ### Firebase setup
 
 1. Create a Firebase project and add a Realtime Database to it.
 2. Put the database URL in `databaseUrl` at the top of [Account.ts](editor/Account.ts) (it's `https://<project id>-default-rtdb.firebaseio.com/` for databases in the United States).
-3. Paste [database.rules.json](database.rules.json) into the database's **Rules** tab and publish it.
+3. Paste [database.rules.json](database.rules.json) into the database's **Rules** tab and publish it. Publish it again whenever it changes, e.g. shared folders need the version that has `shared`, `links`, and `invites` in it.
 4. For the Song Hub: under **Authentication → Sign-in method**, enable **Google**, and under **Authentication → Settings → Authorized domains**, add `duetbox.github.io` (and `localhost` for testing).
    Then register a web app in **Project settings** and copy its `apiKey`, `authDomain`, and `projectId` into `firebaseConfig` in [Account.ts](editor/Account.ts).
    The Firebase sign-in library is downloaded only when someone opens the hub or was signed in before.

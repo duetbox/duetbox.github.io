@@ -2078,6 +2078,12 @@ export class SongEditor {
         this._openPrompt("duet");
     }
 
+    /** Opens the Song Hub, ready to join a shared folder from an invite link. */
+    public openFolderInvite(code: string): void {
+        this._projects.pendingJoinCode = code;
+        this._openPrompt("hub");
+    }
+
     private _renderDuetButton = (): void => {
         const session: DuetSession | null = this._duet.session;
         if (session == null) {
@@ -2093,7 +2099,9 @@ export class SongEditor {
 
     private _renderHubButton = (): void => {
         let status: string = "";
-        if (this._projects.active) {
+        if (this._projects.active && this._projects.readOnly) {
+            status = "View only";
+        } else if (this._projects.active) {
             switch (this._projects.status) {
                 case "saved": status = "Saved"; break;
                 case "saving": status = "Saving…"; break;
@@ -2141,7 +2149,7 @@ export class SongEditor {
      * `pattern` counts from 1, like the track editor shows.
      */
     public setHubThumbnail(channel: number, pattern: number): boolean {
-        if (!this._projects.active) return false;
+        if (!this._projects.active || this._projects.readOnly) return false;
         const current: ThumbnailSource = this._projects.thumbnailSource;
         if (current.channel == channel && current.pattern == pattern) return true;
         const name: string = this._doc.song.channels[channel].name;
@@ -2171,9 +2179,10 @@ export class SongEditor {
         try {
             const pinned: string | null = await getPinnedProjectId(user);
             if (pinned != null) {
-                const song: string = await loadProjectSong(user, pinned);
-                const thumbnailSource: ThumbnailSource = await loadThumbnailSource(user, pinned);
-                if (this._doc.prompt == null) this._projects.open(pinned, song, thumbnailSource);
+                // Only the account's own projects can be pinned.
+                const song: string = await loadProjectSong(user, "", pinned);
+                const thumbnailSource: ThumbnailSource = await loadThumbnailSource(user, "", pinned);
+                if (this._doc.prompt == null) this._projects.open(pinned, "", false, song, thumbnailSource);
                 return;
             }
         } catch (error) {

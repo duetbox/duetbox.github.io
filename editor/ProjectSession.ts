@@ -21,6 +21,12 @@ const autosaveMaxDelay: number = 10000;
 export class ProjectSession {
 	private _user: AccountUser | null = null;
 	private _projectId: string | null = null;
+	/** Where the project is stored, see ProjectInfo.place. */
+	private _place: string = "";
+	/** Projects in shared folders the account can only view are opened without saving. */
+	private _readOnly: boolean = false;
+	/** The code of a shared folder's invite link, for the hub to join once it's open and signed in. */
+	public pendingJoinCode: string | null = null;
 	private _status: SaveStatus = "saved";
 	/** Called when the status or open project changes outside of a document update. */
 	public onChange: (() => void) | null = null;
@@ -39,10 +45,13 @@ export class ProjectSession {
 	constructor(private readonly _doc: SongDocument) {
 		const stored: string | null = window.sessionStorage.getItem(openProjectKey);
 		if (stored != null) {
-			const [projectId, songUid, channel, pattern] = stored.split(" ");
+			const [projectId, songUid, channel, pattern, place, readOnly] = stored.split(" ");
 			this._projectId = projectId;
 			this._songUid = songUid;
 			if (pattern != undefined) this._thumbnailSource = { channel: Number(channel), pattern: Number(pattern) };
+			// Projects opened before shared folders existed are the account's own.
+			this._place = place ?? "";
+			this._readOnly = readOnly == "1";
 		}
 		this._doc.notifier.watch(this._whenDocumentChanged);
 		document.addEventListener("visibilitychange", () => {
@@ -57,6 +66,16 @@ export class ProjectSession {
 	/** The project the editor saves to, unless another song was loaded since (see active). */
 	public get projectId(): string | null {
 		return this._projectId;
+	}
+
+	/** Where the open project is stored, see ProjectInfo.place. */
+	public get place(): string {
+		return this._place;
+	}
+
+	/** Whether the open project is in a shared folder the account can only view, so edits aren't saved. */
+	public get readOnly(): boolean {
+		return this._readOnly;
 	}
 
 	public get status(): SaveStatus {
@@ -82,8 +101,8 @@ export class ProjectSession {
 		}
 	}
 
-	/** Replaces the song in the editor with a project's, and starts saving edits to it. */
-	public open(projectId: string, song: string, thumbnailSource: ThumbnailSource): void {
+	/** Replaces the song in the editor with a project's, and starts saving edits to it unless `readOnly`. */
+	public open(projectId: string, place: string, readOnly: boolean, song: string, thumbnailSource: ThumbnailSource): void {
 		// When opened from the hub, take the place of its history entry like other prompts that load songs.
 		const replace: boolean = this._doc.prompt != null;
 		this._doc.prompt = null;
@@ -91,16 +110,18 @@ export class ProjectSession {
 		this._doc.record(new ChangeSong(this._doc, song), replace, true);
 		// The new song identity is only assigned when the history entry is written.
 		this._doc.flushPendingHistory();
-		this.attach(projectId, this._doc.song.toBase64String(), thumbnailSource);
+		this.attach(projectId, place, readOnly, this._doc.song.toBase64String(), thumbnailSource);
 		// The editor only redraws after input events, and the song arrived after a download.
 		this._doc.notifier.changed();
 		this._doc.notifier.notifyWatchers();
 	}
 
 	/** Starts saving the song in the editor to a project, which currently holds `savedSong`. */
-	public attach(projectId: string, savedSong: string, thumbnailSource: ThumbnailSource): void {
+	public attach(projectId: string, place: string, readOnly: boolean, savedSong: string, thumbnailSource: ThumbnailSource): void {
 		this._cancelTimer();
 		this._projectId = projectId;
+		this._place = place;
+		this._readOnly = readOnly;
 		this._songUid = this._doc.recoveryUid;
 		this._savedSong = savedSong;
 		this._thumbnailSource = thumbnailSource;
@@ -118,7 +139,7 @@ export class ProjectSession {
 	}
 
 	private _remember(): void {
-		window.sessionStorage.setItem(openProjectKey, [this._projectId, this._songUid, this._thumbnailSource.channel, this._thumbnailSource.pattern].join(" "));
+		window.sessionStorage.setItem(openProjectKey, [this._projectId, this._songUid, this._thumbnailSource.channel, this._thumbnailSource.pattern, this._place, this._readOnly ? "1" : "0"].join(" "));
 	}
 
 	/** Stops saving to the project, e.g. after it was deleted or the user signed out. */
@@ -138,7 +159,7 @@ export class ProjectSession {
 	}
 
 	private _whenDocumentChanged = (): void => {
-		if (!this.active) return;
+		if (!this.active || this._readOnly) return;
 		const now: number = Date.now();
 		if (this._changedSince == null) this._changedSince = now;
 		if (this._timer != null) window.clearTimeout(this._timer);
@@ -152,14 +173,14 @@ export class ProjectSession {
 	}
 
 	private _save = async (): Promise<void> => {
-		if (!this.active) return;
+		if (!this.active || this._readOnly) return;
 		const song: string = this._doc.song.toBase64String();
 		if (song == this._savedSong) return;
 		const user: AccountUser = this.user!;
 		const projectId: string = this.projectId!;
 		this._setStatus("saving");
 		try {
-			await saveProjectSong(user, projectId, song, this._doc.song, this._thumbnailSource);
+			await saveProjectSong(user, this._place, projectId, song, this._doc.song, this._thumbnailSource);
 		} catch (error) {
 			console.error(error);
 			if (this.projectId == projectId) this._setStatus("failed");

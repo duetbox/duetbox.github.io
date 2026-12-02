@@ -2,7 +2,8 @@
 
 // DuetBox: the song hub, where signed-in people keep their projects and templates (see Projects).
 // It's a page of its own that covers the editor, opened like a prompt so the browser's back
-// button and Escape return to the song.
+// button and Escape return to the song. Folders work like a file browser: they're shown in the
+// grid next to projects, opened by clicking, and the path bar leads back out of them.
 
 import { HTML, SVG } from "imperative-html/dist/esm/elements-strict";
 import { Config, DictionaryArray } from "../synth/SynthConfig";
@@ -12,28 +13,43 @@ import { SongDocument } from "./SongDocument";
 import { Prompt } from "./Prompt";
 import { setDefaultInstruments } from "./changes";
 import { AccountUser, getSignedInUser, prepareSignIn, signIn, signOut, wasSignedIn } from "./Account";
-import { FolderInfo, HubData, ProjectInfo, ThumbnailSource, copyProject, createProject, defaultThumbnailSource, describeThumbnail, loadHub, loadProjectSong, newId, renameProject, updateHub } from "./Projects";
+import { FolderInfo, HubData, InvitedInfo, InviteInfo, MemberInfo, ProjectInfo, Role, SharedFolderInfo, SharedLink, ThumbnailSource, createProject, defaultThumbnailSource, describeMember, describeThumbnail, emailKey, findSharedLink, loadHub, loadProjectSong, makeJoinLink, newId, placePath, removeProject, renameProject, sharedPlace, storeProject, updateHub } from "./Projects";
 import { ProjectSession } from "./ProjectSession";
 import { save } from "./ExportPrompt";
 
-const { button, div, img, input, option, p, select, span } = HTML;
+const { button, div, img, input, option, p, select, span, strong } = HTML;
 
-/** The section listing projects that aren't in a folder. */
-const looseSection: string = "";
-/** The section of templates, which are shown in the "Start a new song" strip rather than a tab. Folder ids are letters and digits, so they can't be this. */
-const templatesSection: string = "*templates";
 /** Song titles are limited to this many characters, see ChangeSongTitle. */
 const maxTitleLength: number = 30;
 const maxFolderNameLength: number = 40;
 
-type Dragged = { kind: "project", project: ProjectInfo } | { kind: "folder", folder: FolderInfo };
+/** A folder the hub can show: the top of a place (folder ""), or a folder in it. See ProjectInfo.place. */
+interface HubLocation {
+	readonly place: string;
+	readonly folder: string;
+}
+
+/** The account's own songs, outside any folder. */
+const topLevel: HubLocation = { place: "", folder: "" };
+
+/** A folder in the path bar. */
+type Crumb = HubLocation & { readonly name: string };
+
+/** A shared folder can only be moved among the account's own folders, since it's only placed there for this account. */
+type Dragged = { kind: "project", project: ProjectInfo } | { kind: "folder", folder: FolderInfo } | { kind: "shared", shared: SharedFolderInfo };
+
+const roleNames: Record<Role, string> = {
+	owner: "Owner",
+	editor: "Can edit",
+	viewer: "Can view",
+};
 
 function describeError(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-function byOrder(a: { order: number }, b: { order: number }): number {
-	return a.order - b.order;
+function byName(a: { name: string }, b: { name: string }): number {
+	return a.name.localeCompare(b.name);
 }
 
 /** Channel colors by the kind of channel a thumbnail shows, see describeThumbnail. */
@@ -73,6 +89,16 @@ function drawThumbnail(thumbnail: string): SVGSVGElement {
 	return drawing;
 }
 
+/** A folder, with two people on it if it's shared. */
+function drawFolderIcon(shared: boolean): SVGSVGElement {
+	return SVG.svg({ class: "hubFolderIcon", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.8", "stroke-linecap": "round", "stroke-linejoin": "round" },
+		SVG.path({ d: "M2.5 6.5a1.5 1.5 0 0 1 1.5-1.5h5l2 2.5h9a1.5 1.5 0 0 1 1.5 1.5v9.5a1.5 1.5 0 0 1-1.5 1.5h-16a1.5 1.5 0 0 1-1.5-1.5z" }),
+		shared ? SVG.circle({ cx: "9.5", cy: "12", r: "1.8" }) : "",
+		shared ? SVG.circle({ cx: "15", cy: "12", r: "1.8" }) : "",
+		shared ? SVG.path({ d: "M6.5 17.5c.4-1.6 1.6-2.4 3-2.4s2.6.8 3 2.4M12 17.5c.4-1.6 1.6-2.4 3-2.4s2.6.8 3 2.4" }) : "",
+	);
+}
+
 /** The account's Google picture, or its first letter when there's no picture or it doesn't load. */
 export function drawAccountPicture(user: AccountUser): HTMLElement {
 	const name: string = user.displayName ?? user.email ?? "?";
@@ -102,12 +128,17 @@ export class HubPrompt implements Prompt {
 	private _closed: boolean = false;
 	private _user: AccountUser | null = null;
 	private _data: HubData | null = null;
-	private _section: string = looseSection;
+	/** The folder being shown. */
+	private _location: HubLocation = topLevel;
 	private _dragged: Dragged | null = null;
 	/** Shown under the projects until the next action, e.g. when saving a change failed. */
 	private _error: string = "";
 	/** Songs downloaded since the pointer went over their cards, by project id, so they open sooner when clicked. */
 	private readonly _songLoads: Record<string, Promise<string>> = {};
+	/** The name on each folder's tile in the grid, by folder id, for renaming new folders. */
+	private _folderLabels: Record<string, HTMLElement> = {};
+	/** The shared folder whose sharing settings are open, if any. */
+	private _sharing: string | null = null;
 
 	constructor(private readonly _doc: SongDocument, private readonly _session: ProjectSession) {
 		this._backButton.addEventListener("click", this._close);
@@ -196,7 +227,8 @@ export class HubPrompt implements Prompt {
 		this._search.hidden = true;
 		this._account.replaceChildren();
 		this._body.replaceChildren(div({ class: "hubSignIn" },
-			p("Sign in to keep your songs in one place. The hub saves your projects as you edit them, sorts them into folders, keeps templates to start new songs from, and can open a pinned project whenever you visit DuetBox."),
+			this._session.pendingJoinCode == null ? "" : p(strong("Sign in to join the shared folder you were invited to.")),
+			p("Sign in to keep your songs in one place. The hub saves your projects as you edit them, sorts them into folders, shares folders with other people, keeps templates to start new songs from, and can open a pinned project whenever you visit DuetBox."),
 			p({ class: "hubDim" }, "You don't need an account to make songs, share song links, or play duets."),
 			signInButton,
 			error == "" ? "" : p({ class: "hubError" }, error),
@@ -217,10 +249,13 @@ export class HubPrompt implements Prompt {
 			return;
 		}
 		if (this._closed) return;
-		if (this._section != looseSection && !this._data.folders.some((folder: FolderInfo) => folder.id == this._section)) {
-			this._section = looseSection;
+		const joinCode: string | null = this._session.pendingJoinCode;
+		this._session.pendingJoinCode = null;
+		if (joinCode != null) {
+			this._join(joinCode);
+		} else {
+			this._render();
 		}
-		this._render();
 	}
 
 	/** Reports a failed change and shows what's actually saved. */
@@ -231,7 +266,7 @@ export class HubPrompt implements Prompt {
 		this._load(this._user!);
 	}
 
-	/** Shows a change that was already made to the hub data, and saves it. */
+	/** Shows a change that was already made to the hub data, and saves it. Keys are like updateHub's. */
 	private async _save(updates: Record<string, unknown>): Promise<void> {
 		this._render();
 		try {
@@ -241,68 +276,151 @@ export class HubPrompt implements Prompt {
 		}
 	}
 
-	private _sectionOf(project: ProjectInfo): string {
-		if (project.template) return templatesSection;
-		// A folder deleted on another device leaves its projects at the top level.
-		return this._data!.folders.some((folder: FolderInfo) => folder.id == project.folder) ? project.folder : looseSection;
+	/** The database path of the account's own songs, see placePath. */
+	private get _personalPath(): string {
+		return placePath(this._user!, "");
 	}
 
-	private _projectsIn(section: string): ProjectInfo[] {
+	private _sharedAt(place: string): SharedFolderInfo | undefined {
+		return this._data!.shared.find((shared: SharedFolderInfo) => shared.place == place);
+	}
+
+	/** What the account can do with projects and folders in a place. */
+	private _canEdit(place: string): boolean {
+		return place == "" || (this._sharedAt(place)?.role ?? "viewer") != "viewer";
+	}
+
+	private _findFolder(place: string, id: string): FolderInfo | undefined {
+		return this._data!.folders.find((folder: FolderInfo) => folder.place == place && folder.id == id);
+	}
+
+	/** `folder` if it exists in the place, or "" for the top level, e.g. if it was deleted on another device. */
+	private _existingFolder(place: string, folder: string): string {
+		return folder != "" && this._findFolder(place, folder) != undefined ? folder : "";
+	}
+
+	/** Whether a folder is `ancestor` or inside it, in the same place. */
+	private _isWithin(place: string, folder: string, ancestor: string): boolean {
+		// Guards against folders inside each other in a loop, e.g. after moving them on two devices at once.
+		const seen: Set<string> = new Set();
+		for (let current: string = folder; current != "" && !seen.has(current); current = this._existingFolder(place, this._findFolder(place, current)?.parent ?? "")) {
+			if (current == ancestor) return true;
+			seen.add(current);
+		}
+		return false;
+	}
+
+	/** The projects (not templates) directly in a folder, in the order they're shown. */
+	private _projectsIn(location: HubLocation): ProjectInfo[] {
 		return this._data!.projects
-			.filter((project: ProjectInfo) => this._sectionOf(project) == section)
+			.filter((project: ProjectInfo) => !project.template && project.place == location.place && this._existingFolder(project.place, project.folder) == location.folder)
 			.sort((a: ProjectInfo, b: ProjectInfo) => a.order - b.order || b.updated - a.updated);
 	}
 
-	/** Moves a project into a section, after the projects already there. */
-	private _moveToSection(project: ProjectInfo, section: string): Promise<void> {
-		const others: ProjectInfo[] = this._projectsIn(section);
-		project.template = section == templatesSection;
-		project.folder = project.template ? "" : section;
-		project.order = others.length == 0 ? 0 : others[others.length - 1].order + 1;
-		const path: string = "projects/" + project.id + "/";
-		return this._save({ [path + "template"]: project.template, [path + "folder"]: project.folder, [path + "order"]: project.order });
+	private _templates(): ProjectInfo[] {
+		return this._data!.projects
+			.filter((project: ProjectInfo) => project.template)
+			.sort((a: ProjectInfo, b: ProjectInfo) => a.order - b.order || b.updated - a.updated);
 	}
 
-	/** Gives the projects in a list consecutive orders, returning the changes to save. */
-	private _renumber(projects: ProjectInfo[]): Record<string, unknown> {
-		const updates: Record<string, unknown> = {};
-		projects.forEach((project: ProjectInfo, order: number) => {
-			if (project.order == order) return;
-			project.order = order;
-			updates["projects/" + project.id + "/order"] = order;
-		});
-		return updates;
+	/** The projects or templates shown next to a project, including it. */
+	private _siblingsOf(project: ProjectInfo): ProjectInfo[] {
+		return project.template ? this._templates() : this._projectsIn({ place: project.place, folder: this._existingFolder(project.place, project.folder) });
+	}
+
+	private _foldersIn(location: HubLocation): FolderInfo[] {
+		return this._data!.folders
+			.filter((folder: FolderInfo) => folder.place == location.place && folder.id != location.folder && this._existingFolder(folder.place, folder.parent) == location.folder)
+			.sort(byName);
+	}
+
+	/** The shared folders the account put in one of its own folders. */
+	private _sharedIn(location: HubLocation): SharedFolderInfo[] {
+		if (location.place != "") return [];
+		return this._data!.shared.filter((shared: SharedFolderInfo) => this._existingFolder("", shared.parent) == location.folder).sort(byName);
+	}
+
+	/** The folders from the top level down to the one being shown. */
+	private _path(): Crumb[] {
+		const crumbs: Crumb[] = [];
+		let { place, folder } = this._location;
+		const seen: Set<string> = new Set();
+		while (!seen.has(place + folder)) {
+			seen.add(place + folder);
+			if (folder != "") {
+				const info: FolderInfo = this._findFolder(place, folder)!;
+				crumbs.unshift({ name: info.name, place, folder });
+				folder = this._existingFolder(place, info.parent);
+			} else if (place != "") {
+				const shared: SharedFolderInfo = this._sharedAt(place)!;
+				crumbs.unshift({ name: shared.name, place, folder });
+				place = "";
+				folder = this._existingFolder("", shared.parent);
+			} else {
+				crumbs.unshift({ name: "Projects", place, folder });
+				break;
+			}
+		}
+		return crumbs;
+	}
+
+	/** Whether a project is the one the editor is saving to. */
+	private _isOpen(project: ProjectInfo): boolean {
+		return this._session.active && this._session.projectId == project.id && this._session.place == project.place;
+	}
+
+	/** The project's latest song: the editor's if it's open there, since that may not be saved yet. */
+	private _latestSong(project: ProjectInfo): Promise<string> {
+		return this._isOpen(project) ? Promise.resolve(this._doc.song.toBase64String()) : this._loadSong(project);
+	}
+
+	private _go(location: HubLocation): void {
+		this._location = { place: location.place, folder: location.folder };
+		this._search.value = "";
+		this._error = "";
+		this._render();
 	}
 
 	private _render = (): void => {
 		const data: HubData = this._data!;
 		this._renderAccount(this._user!);
 		this._search.hidden = false;
+		this._folderLabels = {};
 		const query: string = this._search.value.trim().toLowerCase();
 
-		const sidebar: HTMLDivElement = div({ class: "hubSidebar" }, this._sectionTab(looseSection, "Projects", null));
-		for (const folder of data.folders.slice().sort(byOrder)) {
-			sidebar.appendChild(this._sectionTab(folder.id, folder.name, folder));
-		}
-		const newFolderButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "+ New folder");
-		newFolderButton.addEventListener("click", this._createFolder);
-		sidebar.appendChild(newFolderButton);
+		// The folder being shown may have been deleted, or the account removed from a shared folder.
+		if (this._location.place != "" && this._sharedAt(this._location.place) == undefined) this._location = topLevel;
+		const location: HubLocation = { place: this._location.place, folder: this._existingFolder(this._location.place, this._location.folder) };
+		this._location = location;
+		const canEdit: boolean = this._canEdit(location.place);
 
-		// Searching looks through every section, most recently edited first.
-		const projects: ProjectInfo[] = query == ""
-			? this._projectsIn(this._section)
-			: data.projects.filter((project: ProjectInfo) => project.title.toLowerCase().includes(query)).sort((a: ProjectInfo, b: ProjectInfo) => b.updated - a.updated);
 		const grid: HTMLDivElement = div({ class: "hubGrid" });
-		for (const project of projects) grid.appendChild(this._card(project, query == ""));
-		if (projects.length == 0) {
-			grid.appendChild(p({ class: "hubDim hubEmpty" }, query != "" ? "No songs match your search."
-				: "Nothing here yet. Start a song above, or drag one here from another section."));
+		if (query == "") {
+			for (const shared of this._sharedIn(location)) grid.appendChild(this._sharedTile(shared, true));
+			for (const folder of this._foldersIn(location)) grid.appendChild(this._folderTile(folder, canEdit));
+			for (const project of this._projectsIn(location)) grid.appendChild(this._card(project, canEdit));
+			if (grid.childElementCount == 0) {
+				grid.appendChild(p({ class: "hubDim hubEmpty" }, canEdit
+					? "This folder is empty. Start a song above, import .json files, or drag songs and folders here."
+					: "This folder is empty."));
+			}
+		} else {
+			// Searching looks through every folder: matching folders first, then songs, most recently edited first.
+			const matches = (name: string): boolean => name.toLowerCase().includes(query);
+			for (const shared of data.shared.filter((shared: SharedFolderInfo) => matches(shared.name)).sort(byName)) grid.appendChild(this._sharedTile(shared, false));
+			for (const folder of data.folders.filter((folder: FolderInfo) => matches(folder.name)).sort(byName)) grid.appendChild(this._folderTile(folder, false));
+			const projects: ProjectInfo[] = data.projects.filter((project: ProjectInfo) => matches(project.title)).sort((a: ProjectInfo, b: ProjectInfo) => b.updated - a.updated);
+			for (const project of projects) grid.appendChild(this._card(project, false));
+			if (grid.childElementCount == 0) grid.appendChild(p({ class: "hubDim hubEmpty" }, "No songs or folders match your search."));
 		}
 
+		const sharing: SharedFolderInfo | undefined = data.shared.find((shared: SharedFolderInfo) => shared.id == this._sharing);
 		this._body.replaceChildren(
-			query == "" ? this._startBand() : "",
-			div({ class: "hubMain" }, sidebar, div({ class: "hubContent" }, this._toolbar(query != ""), grid)),
-			this._error == "" ? "" : p({ class: "hubError" }, this._error),
+			query == "" ? this._invitations() : "",
+			query == "" && canEdit ? this._startBand() : "",
+			div({ class: "hubMain" }, this._toolbar(query != ""), grid),
+			this._error == "" || sharing != undefined ? "" : p({ class: "hubError hubMainError" }, this._error),
+			sharing == undefined ? "" : this._sharingDialog(sharing),
 		);
 		this._error = "";
 	}
@@ -321,15 +439,35 @@ export class HubPrompt implements Prompt {
 		));
 	}
 
+	/** Email invitations to shared folders, waiting to be accepted. */
+	private _invitations(): HTMLDivElement | string {
+		const invites: InviteInfo[] = this._data!.invites;
+		if (invites.length == 0) return "";
+		const strip: HTMLDivElement = div({ class: "hubInvites" });
+		for (const invite of invites) {
+			const acceptButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Accept");
+			const declineButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Decline");
+			acceptButton.addEventListener("click", () => this._acceptInvite(invite));
+			declineButton.addEventListener("click", () => this._declineInvite(invite));
+			strip.appendChild(div({ class: "hubInvite" },
+				drawFolderIcon(true),
+				span({ class: "hubInviteText" }, invite.from + " invited you to ", strong(invite.name), span({ class: "hubDim" }, " · " + roleNames[invite.role])),
+				acceptButton,
+				declineButton,
+			));
+		}
+		return strip;
+	}
+
 	/** The ways to start a song: blank, a copy of the song in the editor, or one of the templates, which are only shown here. */
 	private _startBand(): HTMLDivElement {
-		const folder: FolderInfo | undefined = this._data!.folders.find((folder: FolderInfo) => folder.id == this._section);
+		const crumbs: Crumb[] = this._path();
 		const currentSource: ThumbnailSource = this._session.active ? this._session.thumbnailSource : defaultThumbnailSource;
 		const tiles: HTMLDivElement = div({ class: "hubStartTiles" },
 			this._startTile("blank", "Blank song", div({ class: "hubBlankPreview" }, "+")),
 			this._startTile("current", "Song in the editor", drawThumbnail(describeThumbnail(this._doc.song, currentSource))),
 		);
-		const templates: ProjectInfo[] = this._projectsIn(templatesSection);
+		const templates: ProjectInfo[] = this._templates();
 		for (const template of templates) tiles.appendChild(this._templateTile(template));
 		if (templates.length == 0) {
 			tiles.appendChild(p({ class: "hubDim hubStartHint" }, "To start songs from a template, choose \"Turn into template\" in a song's ⋯ menu, or drag the song here."));
@@ -337,14 +475,15 @@ export class HubPrompt implements Prompt {
 		const band: HTMLDivElement = div({ class: "hubStart" },
 			div({ class: "hubStartHeading" },
 				span("Start a new song"),
-				folder == undefined ? "" : span({ class: "hubDim" }, "in " + folder.name),
+				crumbs.length < 2 ? "" : span({ class: "hubDim" }, "in " + crumbs[crumbs.length - 1].name),
 			),
 			tiles,
 		);
-		// Dropping a song anywhere in the band turns it into a template, after the others.
+		// Dropping one of the account's own songs anywhere in the band turns it into a template, after the others.
+		const accepts = (dragged: Dragged | null): dragged is { kind: "project", project: ProjectInfo } =>
+			dragged != null && dragged.kind == "project" && !dragged.project.template && dragged.project.place == "";
 		band.addEventListener("dragover", (event: DragEvent) => {
-			const dragged: Dragged | null = this._dragged;
-			if (dragged == null || dragged.kind != "project" || dragged.project.template) return;
+			if (!accepts(this._dragged)) return;
 			event.preventDefault();
 			band.classList.add("dropTarget");
 		});
@@ -357,9 +496,9 @@ export class HubPrompt implements Prompt {
 			const dragged: Dragged | null = this._dragged;
 			this._dragged = null;
 			// A template tile underneath already handled it.
-			if (dragged == null || dragged.kind != "project" || dragged.project.template) return;
+			if (!accepts(dragged)) return;
 			this._error = "";
-			this._moveToSection(dragged.project, templatesSection);
+			this._makeTemplate(dragged.project);
 		});
 		return band;
 	}
@@ -382,70 +521,177 @@ export class HubPrompt implements Prompt {
 		return tile;
 	}
 
+	/** The path bar leading back out of the folder, and what can be added to it. */
 	private _toolbar(searching: boolean): HTMLDivElement {
-		const data: HubData = this._data!;
-		const folder: FolderInfo | undefined = searching ? undefined : data.folders.find((folder: FolderInfo) => folder.id == this._section);
-		const name: string = searching ? "Search results" : folder != undefined ? folder.name : "Projects";
-		const heading: HTMLSpanElement = span({ class: "hubSectionName" }, name);
-		const toolbar: HTMLDivElement = div({ class: "hubToolbar" }, heading);
-		if (!searching) {
+		const toolbar: HTMLDivElement = div({ class: "hubToolbar" });
+		if (searching) {
+			toolbar.appendChild(span({ class: "hubSectionName" }, "Search results"));
+			return toolbar;
+		}
+		const crumbs: Crumb[] = this._path();
+		const upButton: HTMLButtonElement = button({ class: "hubUpButton", title: crumbs.length < 2 ? "" : "Back to " + crumbs[crumbs.length - 2].name },
+			SVG.svg({ width: "16", height: "16", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2.5", "stroke-linecap": "round", "stroke-linejoin": "round" },
+				SVG.path({ d: "M19 12H5M12 19l-7-7 7-7" }),
+			),
+		);
+		upButton.disabled = crumbs.length < 2;
+		upButton.addEventListener("click", () => this._go(crumbs[crumbs.length - 2]));
+		const pathBar: HTMLDivElement = div({ class: "hubPath" }, upButton);
+		crumbs.forEach((crumb: Crumb, index: number) => {
+			if (index > 0) pathBar.appendChild(span({ class: "hubDim" }, "›"));
+			const crumbButton: HTMLButtonElement = button({ class: "hubCrumb" + (index == crumbs.length - 1 ? " current" : ""), title: crumb.name }, crumb.name);
+			crumbButton.addEventListener("click", () => this._go(crumb));
+			this._makeDropTarget(crumbButton, crumb);
+			pathBar.appendChild(crumbButton);
+		});
+		toolbar.appendChild(pathBar);
+
+		const place: string = this._location.place;
+		const shared: SharedFolderInfo | undefined = this._sharedAt(place);
+		if (shared != undefined) {
+			const shareButton: HTMLButtonElement = button({ class: "hubSmallButton" }, shared.role == "owner" ? "Share" : "People");
+			shareButton.addEventListener("click", () => this._openSharing(shared));
+			toolbar.appendChild(shareButton);
+			if (shared.role == "viewer") toolbar.appendChild(span({ class: "hubBadge" }, "View only"));
+		}
+		if (this._canEdit(place)) {
+			const folderButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "New folder");
+			folderButton.addEventListener("click", this._createFolder);
+			toolbar.appendChild(folderButton);
+		}
+		if (place == "") {
+			const sharedButton: HTMLButtonElement = button({ class: "hubSmallButton", title: "A folder other people can be invited to" }, "New shared folder");
+			sharedButton.addEventListener("click", this._createSharedFolder);
+			toolbar.appendChild(sharedButton);
+		}
+		if (this._canEdit(place)) {
 			const importButton: HTMLButtonElement = button({ class: "hubSmallButton", title: "Or drop .json files anywhere on the hub" }, "Import .json");
 			importButton.addEventListener("click", () => this._fileInput.click());
 			toolbar.append(importButton, this._fileInput);
 		}
-		if (folder != undefined) {
-			const renameButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Rename");
-			const deleteButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Delete folder");
-			renameButton.addEventListener("click", () => this._renameFolder(folder, heading));
-			deleteButton.addEventListener("click", () => this._deleteFolder(folder));
-			toolbar.append(renameButton, deleteButton);
-		}
 		return toolbar;
 	}
 
-	private _sectionTab(section: string, name: string, folder: FolderInfo | null): HTMLButtonElement {
-		const count: number = this._projectsIn(section).length;
-		const tab: HTMLButtonElement = button({ class: "hubTab" + (section == this._section && this._search.value.trim() == "" ? " selected" : ""), title: name },
-			span({ class: "hubTabName" }, name),
-			span({ class: "hubDim" }, String(count)),
+	/** A folder in the grid: clicking opens it, and projects and folders can be dropped on it. */
+	private _tile(id: string, name: string, detail: string, shared: boolean, location: HubLocation, menu: HTMLElement | string, dragged: Dragged | null): HTMLDivElement {
+		const label: HTMLDivElement = div({ class: "hubFolderName", title: name }, name);
+		this._folderLabels[id] = label;
+		const tile: HTMLDivElement = div({ class: "hubFolder", draggable: String(dragged != null), title: "Open " + name },
+			drawFolderIcon(shared),
+			div({ class: "hubFolderText" }, label, div({ class: "hubDim hubFolderDetail" }, detail)),
+			menu,
 		);
-		tab.addEventListener("click", () => {
-			this._section = section;
-			this._search.value = "";
-			this._render();
-		});
-		if (folder != null) {
-			tab.draggable = true;
-			tab.addEventListener("dragstart", (event: DragEvent) => {
-				this._dragged = { kind: "folder", folder };
+		tile.addEventListener("click", () => this._go(location));
+		this._makeDropTarget(tile, location);
+		if (dragged != null) {
+			tile.addEventListener("dragstart", (event: DragEvent) => {
+				this._dragged = dragged;
 				event.dataTransfer!.effectAllowed = "move";
-				event.dataTransfer!.setData("text/plain", folder.name);
+				event.dataTransfer!.setData("text/plain", name);
+				tile.classList.add("dragging");
 			});
-			tab.addEventListener("dragend", this._whenDragEnded);
+			tile.addEventListener("dragend", () => {
+				tile.classList.remove("dragging");
+				this._whenDragEnded();
+			});
 		}
-		tab.addEventListener("dragover", (event: DragEvent) => {
-			const dragged: Dragged | null = this._dragged;
-			if (dragged == null) return;
-			if (dragged.kind == "project" && this._sectionOf(dragged.project) == section) return;
-			// Folders can only be reordered among folders.
-			if (dragged.kind == "folder" && (folder == null || dragged.folder == folder)) return;
-			event.preventDefault();
-			tab.classList.add("dropTarget");
+		return tile;
+	}
+
+	private _countItems(location: HubLocation): string {
+		const count: number = this._sharedIn(location).length + this._foldersIn(location).length + this._projectsIn(location).length;
+		return count == 0 ? "Empty" : count == 1 ? "1 item" : count + " items";
+	}
+
+	/** Folders in search results can't be dragged, since they aren't shown where they are. */
+	private _folderTile(folder: FolderInfo, draggable: boolean): HTMLDivElement {
+		const location: HubLocation = { place: folder.place, folder: folder.id };
+		const menu: HTMLElement | string = !this._canEdit(folder.place) ? "" : this._menu([["rename", "Rename"], ["delete", "Delete"]], (action: string) => {
+			if (action == "rename") this._renameFolder(folder);
+			if (action == "delete") this._deleteFolder(folder);
 		});
-		tab.addEventListener("dragleave", () => tab.classList.remove("dropTarget"));
-		tab.addEventListener("drop", (event: DragEvent) => {
-			event.preventDefault();
-			const dragged: Dragged | null = this._dragged;
-			this._dragged = null;
-			if (dragged == null) return;
-			if (dragged.kind == "project") {
-				this._error = "";
-				this._moveToSection(dragged.project, section);
-			} else if (folder != null) {
-				this._moveFolderBefore(dragged.folder, folder);
+		return this._tile(folder.id, folder.name, this._countItems(location), false, location, menu, draggable ? { kind: "folder", folder } : null);
+	}
+
+	private _sharedTile(shared: SharedFolderInfo, draggable: boolean): HTMLDivElement {
+		const isOwner: boolean = shared.role == "owner";
+		const options: [string, string][] = isOwner
+			? [["share", "Share…"], ["rename", "Rename"], ["delete", "Delete"]]
+			: [["share", "People…"], ["leave", "Leave"]];
+		const menu: HTMLElement = this._menu(options, (action: string) => {
+			switch (action) {
+				case "share": this._openSharing(shared); break;
+				case "rename": this._renameShared(shared); break;
+				case "delete": this._deleteShared(shared); break;
+				case "leave": this._leaveShared(shared); break;
 			}
 		});
-		return tab;
+		const people: number = shared.members.length;
+		const detail: string = "Shared with " + (people == 1 ? "nobody yet" : people - 1 == 1 ? "1 person" : (people - 1) + " people") + (shared.role == "viewer" ? " · view only" : "");
+		return this._tile(shared.id, shared.name, detail, true, { place: shared.place, folder: "" }, menu, draggable ? { kind: "shared", shared } : null);
+	}
+
+	/** A ⋯ menu, calling `choose` with the value of the option picked. Options without a value are shown disabled. */
+	private _menu(options: [string, string][], choose: (action: string) => void): HTMLDivElement {
+		const menu: HTMLSelectElement = select({ title: "More" },
+			option({ selected: true, disabled: true, hidden: false }, "⋯"),
+			...options.map(([value, label]: [string, string]) => value == "" ? option({ disabled: true }, label) : option({ value }, label)),
+		);
+		menu.addEventListener("click", (event: Event) => event.stopPropagation());
+		menu.addEventListener("change", () => {
+			const action: string = menu.value;
+			menu.selectedIndex = 0;
+			this._error = "";
+			choose(action);
+		});
+		return div({ class: "selectContainer menu hubCardMenu" }, menu);
+	}
+
+	/** Lets projects and folders be dropped on an element to move them into a folder. */
+	private _makeDropTarget(element: HTMLElement, target: HubLocation): void {
+		element.addEventListener("dragover", (event: DragEvent) => {
+			if (this._dragged == null || !this._canDrop(this._dragged, target)) return;
+			event.preventDefault();
+			element.classList.add("dropTarget");
+		});
+		element.addEventListener("dragleave", (event: DragEvent) => {
+			if (!element.contains(event.relatedTarget as Node | null)) element.classList.remove("dropTarget");
+		});
+		element.addEventListener("drop", (event: DragEvent) => {
+			event.preventDefault();
+			element.classList.remove("dropTarget");
+			const dragged: Dragged | null = this._dragged;
+			this._dragged = null;
+			if (dragged == null || !this._canDrop(dragged, target)) return;
+			this._error = "";
+			switch (dragged.kind) {
+				case "project": this._moveProject(dragged.project, target); break;
+				case "folder": this._moveFolder(dragged.folder, target); break;
+				case "shared":
+					dragged.shared.parent = target.folder;
+					this._save({ [this._personalPath + "shared/" + dragged.shared.id + "/parent"]: target.folder });
+					break;
+			}
+		});
+	}
+
+	private _canDrop(dragged: Dragged, target: HubLocation): boolean {
+		if (!this._canEdit(target.place)) return false;
+		switch (dragged.kind) {
+			case "project": {
+				const project: ProjectInfo = dragged.project;
+				return this._canEdit(project.place) && (project.template || project.place != target.place || this._existingFolder(project.place, project.folder) != target.folder);
+			}
+			case "folder": {
+				const folder: FolderInfo = dragged.folder;
+				if (!this._canEdit(folder.place)) return false;
+				if (folder.place == target.place) return target.folder != this._existingFolder(folder.place, folder.parent) && !this._isWithin(folder.place, target.folder, folder.id);
+				// Shared folders can't go inside other places, so neither can the account's own folders with shared folders in them.
+				return folder.place != "" || !this._data!.shared.some((shared: SharedFolderInfo) => this._isWithin("", this._existingFolder("", shared.parent), folder.id));
+			}
+			case "shared":
+				return target.place == "" && target.folder != this._existingFolder("", dragged.shared.parent);
+		}
 	}
 
 	private _whenDragEnded = (): void => {
@@ -455,11 +701,11 @@ export class HubPrompt implements Prompt {
 		}
 	}
 
-	/** Cards in search results can't be dragged, since they aren't shown in their section's order. */
+	/** Cards in search results and in folders the account can only view can't be dragged. */
 	private _card(project: ProjectInfo, draggable: boolean): HTMLDivElement {
 		const data: HubData = this._data!;
-		const isOpen: boolean = this._session.active && this._session.projectId == project.id;
-		const isPinned: boolean = data.pinned == project.id;
+		const isOpen: boolean = this._isOpen(project);
+		const isPinned: boolean = project.place == "" && data.pinned == project.id;
 		const title: HTMLDivElement = div({ class: "hubCardTitle", title: project.title }, project.title);
 		const badges: HTMLSpanElement = span({ class: "hubBadges" });
 		if (project.template) badges.appendChild(span({ class: "hubBadge" }, "Template"));
@@ -478,39 +724,39 @@ export class HubPrompt implements Prompt {
 
 	/** The ⋯ menu of a project or template. `title` is where its name is shown, for renaming. */
 	private _projectMenu(project: ProjectInfo, title: HTMLElement): HTMLDivElement {
-		const isOpen: boolean = this._session.active && this._session.projectId == project.id;
-		const menu: HTMLSelectElement = select({ title: "More" },
-			option({ selected: true, disabled: true, hidden: false }, "⋯"),
-			project.template ? option({ value: "use" }, "New song from this") : "",
-			project.template ? option({ value: "open" }, isOpen ? "Back to editing it" : "Edit template") : "",
+		const isOpen: boolean = this._isOpen(project);
+		const canEdit: boolean = this._canEdit(project.place);
+		const options: [string, string][] = [];
+		if (project.template) {
+			options.push(["use", "New song from this"], ["open", isOpen ? "Back to editing it" : "Edit template"]);
+		}
+		if (canEdit) {
 			// The open project's title is in the editor, and gets saved from there.
-			isOpen ? option({ disabled: true }, "Rename it in the title box") : option({ value: "rename" }, "Rename"),
-			option({ value: "copy" }, "Make a copy"),
-			option({ value: "pin" }, this._data!.pinned == project.id ? "Unpin" : "Pin (open on visit)"),
-			option({ value: "template" }, project.template ? "Turn into project" : "Turn into template"),
-			option({ value: "download" }, "Download .json"),
-			option({ value: "delete" }, "Delete"),
-		);
-		menu.addEventListener("click", (event: Event) => event.stopPropagation());
-		menu.addEventListener("change", () => {
-			const action: string = menu.value;
-			menu.selectedIndex = 0;
-			this._error = "";
+			options.push(isOpen ? ["", "Rename it in the title box"] : ["rename", "Rename"]);
+		}
+		options.push(["copy", canEdit ? "Make a copy" : "Copy to my projects"]);
+		// Pins and templates are the account's own.
+		if (project.place == "") {
+			options.push(["pin", this._data!.pinned == project.id ? "Unpin" : "Pin (open on visit)"]);
+			options.push(["template", project.template ? "Turn into project" : "Turn into template"]);
+		}
+		options.push(["download", "Download .json"]);
+		if (canEdit) options.push(["delete", "Delete"]);
+		return this._menu(options, (action: string) => {
 			switch (action) {
 				case "use": this._createProject(project.id); break;
 				case "open": this._openProject(project); break;
 				case "rename": this._renameProject(project, title); break;
 				case "copy": this._copyProject(project); break;
 				case "pin": this._togglePin(project); break;
-				case "template": this._moveToSection(project, project.template ? looseSection : templatesSection); break;
+				case "template": project.template ? this._moveProject(project, this._canEdit(this._location.place) ? this._location : topLevel) : this._makeTemplate(project); break;
 				case "download": this._downloadProject(project); break;
 				case "delete": this._deleteProject(project); break;
 			}
 		});
-		return div({ class: "selectContainer menu hubCardMenu" }, menu);
 	}
 
-	/** Lets a card or template tile be dragged to reorder it, or dropped on to put something next to it. */
+	/** Lets a card or template tile be dragged to reorder it or move it into a folder, or dropped on to put something next to it. */
 	private _makeDraggable(element: HTMLElement, project: ProjectInfo): void {
 		element.addEventListener("dragstart", (event: DragEvent) => {
 			this._dragged = { kind: "project", project };
@@ -522,9 +768,11 @@ export class HubPrompt implements Prompt {
 			element.classList.remove("dragging");
 			this._whenDragEnded();
 		});
+		// Templates are the account's own, so songs in shared folders can't become templates.
+		const accepts = (dragged: Dragged | null): dragged is { kind: "project", project: ProjectInfo } =>
+			dragged != null && dragged.kind == "project" && dragged.project != project && this._canEdit(dragged.project.place) && (!project.template || dragged.project.place == "");
 		element.addEventListener("dragover", (event: DragEvent) => {
-			const dragged: Dragged | null = this._dragged;
-			if (dragged == null || dragged.kind != "project" || dragged.project == project) return;
+			if (!accepts(this._dragged)) return;
 			event.preventDefault();
 			const after: boolean = this._dropsAfter(element, event);
 			element.classList.toggle("dropBefore", !after);
@@ -535,7 +783,7 @@ export class HubPrompt implements Prompt {
 			event.preventDefault();
 			const dragged: Dragged | null = this._dragged;
 			this._dragged = null;
-			if (dragged == null || dragged.kind != "project" || dragged.project == project) return;
+			if (!accepts(dragged)) return;
 			this._error = "";
 			this._moveProjectNextTo(dragged.project, project, this._dropsAfter(element, event));
 		});
@@ -547,37 +795,122 @@ export class HubPrompt implements Prompt {
 		return event.clientX > rect.left + rect.width / 2;
 	}
 
-	private _moveProjectNextTo(moved: ProjectInfo, target: ProjectInfo, after: boolean): void {
-		const section: string = this._sectionOf(target);
-		const path: string = "projects/" + moved.id + "/";
+	/** Gives the projects in a list consecutive orders, returning the changes to save. */
+	private _renumber(projects: ProjectInfo[]): Record<string, unknown> {
 		const updates: Record<string, unknown> = {};
-		if (this._sectionOf(moved) != section) {
+		projects.forEach((project: ProjectInfo, order: number) => {
+			if (project.order == order) return;
+			project.order = order;
+			updates[placePath(this._user!, project.place) + "projects/" + project.id + "/order"] = order;
+		});
+		return updates;
+	}
+
+	private _moveProjectNextTo(moved: ProjectInfo, target: ProjectInfo, after: boolean): void {
+		if (moved.place != target.place) {
+			this._moveProject(moved, { place: target.place, folder: this._existingFolder(target.place, target.folder) });
+			return;
+		}
+		const path: string = placePath(this._user!, moved.place) + "projects/" + moved.id + "/";
+		const folder: string = target.template ? "" : this._existingFolder(target.place, target.folder);
+		const updates: Record<string, unknown> = {};
+		if (moved.template != target.template || this._existingFolder(moved.place, moved.folder) != folder) {
 			moved.template = target.template;
-			moved.folder = moved.template ? looseSection : section;
+			moved.folder = folder;
 			updates[path + "template"] = moved.template;
 			updates[path + "folder"] = moved.folder;
 		}
-		const projects: ProjectInfo[] = this._projectsIn(section).filter((project: ProjectInfo) => project != moved);
+		const projects: ProjectInfo[] = this._siblingsOf(target).filter((project: ProjectInfo) => project != moved);
 		projects.splice(projects.indexOf(target) + (after ? 1 : 0), 0, moved);
 		this._save({ ...updates, ...this._renumber(projects) });
 	}
 
-	private _moveFolderBefore(moved: FolderInfo, target: FolderInfo): void {
-		const folders: FolderInfo[] = this._data!.folders.slice().sort(byOrder).filter((folder: FolderInfo) => folder != moved);
-		folders.splice(folders.indexOf(target), 0, moved);
-		const updates: Record<string, unknown> = {};
-		folders.forEach((folder: FolderInfo, order: number) => {
-			if (folder.order == order) return;
-			folder.order = order;
-			updates["folders/" + folder.id + "/order"] = order;
-		});
-		this._save(updates);
+	private _makeTemplate(project: ProjectInfo): void {
+		const templates: ProjectInfo[] = this._templates();
+		project.template = true;
+		project.folder = "";
+		project.order = templates.length == 0 ? 0 : templates[templates.length - 1].order + 1;
+		const path: string = this._personalPath + "projects/" + project.id + "/";
+		this._save({ [path + "template"]: true, [path + "folder"]: "", [path + "order"]: project.order });
+	}
+
+	/** Moves a project or template into a folder as a project, after the projects already there. */
+	private _moveProject(project: ProjectInfo, target: HubLocation): void {
+		const others: ProjectInfo[] = this._projectsIn(target);
+		const order: number = others.length == 0 ? 0 : others[others.length - 1].order + 1;
+		if (project.place != target.place) {
+			this._relocate([[project, { ...project, place: target.place, folder: target.folder, order, template: false }]], []);
+			return;
+		}
+		project.template = false;
+		project.folder = target.folder;
+		project.order = order;
+		const path: string = placePath(this._user!, project.place) + "projects/" + project.id + "/";
+		this._save({ [path + "template"]: false, [path + "folder"]: target.folder, [path + "order"]: order });
+	}
+
+	/** Moves a folder into another one, with everything in it. */
+	private _moveFolder(folder: FolderInfo, target: HubLocation): void {
+		if (folder.place == target.place) {
+			folder.parent = target.folder;
+			this._save({ [placePath(this._user!, folder.place) + "folders/" + folder.id + "/parent"]: target.folder });
+			return;
+		}
+		const data: HubData = this._data!;
+		const folders: FolderInfo[] = data.folders.filter((other: FolderInfo) => other.place == folder.place && this._isWithin(folder.place, other.id, folder.id));
+		const projects: ProjectInfo[] = data.projects.filter((project: ProjectInfo) => project.place == folder.place && !project.template && this._isWithin(folder.place, this._existingFolder(folder.place, project.folder), folder.id));
+		this._relocate(
+			projects.map((project: ProjectInfo): [ProjectInfo, ProjectInfo] => [project, { ...project, place: target.place }]),
+			folders.map((other: FolderInfo): [FolderInfo, FolderInfo] => [other, { ...other, place: target.place, parent: other == folder ? target.folder : other.parent }]),
+		);
+	}
+
+	/**
+	 * Moves projects and folders to another place (see ProjectInfo.place), which means saving them
+	 * there and deleting them where they were. Each pair is how it was and how it will be.
+	 */
+	private async _relocate(projects: [ProjectInfo, ProjectInfo][], folders: [FolderInfo, FolderInfo][]): Promise<void> {
+		const user: AccountUser = this._user!;
+		const data: HubData = this._data!;
+		this._showMessage("Moving…");
+		const open: [ProjectInfo, ProjectInfo] | undefined = projects.find(([from]: [ProjectInfo, ProjectInfo]) => this._isOpen(from));
+		let songs: string[];
+		try {
+			// The editor's song is the latest, but finish saving it so a save doesn't land where the project was.
+			if (open != undefined) await this._session.flush();
+			songs = await Promise.all(projects.map(([from]: [ProjectInfo, ProjectInfo]) => this._latestSong(from)));
+			const updates: Record<string, unknown> = {};
+			projects.forEach(([from, to]: [ProjectInfo, ProjectInfo], index: number) => Object.assign(updates, removeProject(user, from), storeProject(user, to, songs[index])));
+			for (const [from, to] of folders) {
+				updates[placePath(user, from.place) + "folders/" + from.id] = null;
+				updates[placePath(user, to.place) + "folders/" + to.id] = { name: to.name, parent: to.parent };
+			}
+			// Only the account's own projects can be pinned.
+			if (projects.some(([from]: [ProjectInfo, ProjectInfo]) => from.place == "" && from.id == data.pinned)) {
+				data.pinned = null;
+				updates[this._personalPath + "pinned"] = null;
+			}
+			await updateHub(user, updates);
+		} catch (error) {
+			this._fail(error);
+			return;
+		}
+		if (open != undefined) {
+			const [, to] = open;
+			this._session.attach(to.id, to.place, false, songs[projects.indexOf(open)], to.thumbnailSource);
+		}
+		const movedProjects: ProjectInfo[] = projects.map(([from]: [ProjectInfo, ProjectInfo]) => from);
+		const movedFolders: FolderInfo[] = folders.map(([from]: [FolderInfo, FolderInfo]) => from);
+		data.projects = data.projects.filter((project: ProjectInfo) => !movedProjects.includes(project)).concat(projects.map(([, to]: [ProjectInfo, ProjectInfo]) => to));
+		data.folders = data.folders.filter((folder: FolderInfo) => !movedFolders.includes(folder)).concat(folders.map(([, to]: [FolderInfo, FolderInfo]) => to));
+		if (!this._closed) this._render();
 	}
 
 	/** Replaces `element` with a text box to change a name. */
-	private _editName(element: HTMLElement, value: string, maxLength: number, card: HTMLElement | null, done: (name: string) => void): void {
+	private _editName(element: HTMLElement, value: string, maxLength: number, done: (name: string) => void): void {
 		const box: HTMLInputElement = input({ type: "text", class: "hubNameInput", value, maxlength: String(maxLength) });
 		// Otherwise selecting text would drag the card.
+		const card: HTMLElement | null = element.closest<HTMLElement>("[draggable]");
 		if (card != null) card.draggable = false;
 		element.replaceWith(box);
 		box.focus();
@@ -604,7 +937,7 @@ export class HubPrompt implements Prompt {
 	}
 
 	private _renameProject(project: ProjectInfo, title: HTMLElement): void {
-		this._editName(title, project.title, maxTitleLength, title.closest<HTMLElement>("[draggable]"), async (name: string) => {
+		this._editName(title, project.title, maxTitleLength, async (name: string) => {
 			project.title = name;
 			this._render();
 			try {
@@ -617,16 +950,25 @@ export class HubPrompt implements Prompt {
 		});
 	}
 
+	/** Copies a project next to it, or into the account's own projects if it's in a folder the account can only view. */
 	private async _copyProject(project: ProjectInfo): Promise<void> {
 		const user: AccountUser = this._user!;
-		const section: string = this._sectionOf(project);
+		const canEdit: boolean = this._canEdit(project.place);
+		const place: string = canEdit ? project.place : "";
 		try {
-			// Include the latest edits if it's open.
-			if (this._session.projectId == project.id) await this._session.flush();
-			const copy: ProjectInfo = await copyProject(user, project, (project.title + " copy").slice(0, maxTitleLength), project.folder, project.order, project.template);
+			const song: Song = new Song(await this._latestSong(project));
+			song.title = (project.title + " copy").slice(0, maxTitleLength);
+			const copy: ProjectInfo = await createProject(user, place, song.toBase64String(), canEdit ? project.folder : "", project.order, canEdit && project.template, project.thumbnailSource);
 			if (this._closed) return;
-			const projects: ProjectInfo[] = this._projectsIn(section);
-			projects.splice(projects.indexOf(project) + 1, 0, copy);
+			let projects: ProjectInfo[];
+			if (canEdit) {
+				projects = this._siblingsOf(project);
+				projects.splice(projects.indexOf(project) + 1, 0, copy);
+			} else {
+				// Show it first among the account's own projects.
+				projects = [copy, ...this._projectsIn(topLevel)];
+				this._location = topLevel;
+			}
 			this._data!.projects.push(copy);
 			await this._save(this._renumber(projects));
 		} catch (error) {
@@ -637,28 +979,34 @@ export class HubPrompt implements Prompt {
 	private _togglePin(project: ProjectInfo): void {
 		const data: HubData = this._data!;
 		data.pinned = data.pinned == project.id ? null : project.id;
-		this._save({ pinned: data.pinned });
+		this._save({ [this._personalPath + "pinned"]: data.pinned });
 	}
 
-	private async _deleteProject(project: ProjectInfo): Promise<void> {
-		if (!window.confirm("Delete \"" + project.title + "\"? This can't be undone.")) return;
+	/** Drops deleted projects from the hub, unpinning them and no longer saving the song in the editor to them. */
+	private _forgetProjects(projects: ProjectInfo[], updates: Record<string, unknown>): void {
 		const data: HubData = this._data!;
-		const updates: Record<string, unknown> = { ["projects/" + project.id]: null, ["songs/" + project.id]: null };
-		if (data.pinned == project.id) {
-			data.pinned = null;
-			updates.pinned = null;
+		for (const project of projects) {
+			if (project.place == "" && data.pinned == project.id) {
+				data.pinned = null;
+				updates[this._personalPath + "pinned"] = null;
+			}
+			// The song stays in the editor, but edits to it aren't saved anymore.
+			if (this._session.projectId == project.id && this._session.place == project.place) this._session.close();
 		}
-		// The song stays in the editor, but edits to it aren't saved anymore.
-		if (this._session.projectId == project.id) this._session.close();
-		data.projects = data.projects.filter((other: ProjectInfo) => other != project);
+		data.projects = data.projects.filter((project: ProjectInfo) => !projects.includes(project));
+	}
+
+	private _deleteProject(project: ProjectInfo): void {
+		if (!window.confirm("Delete \"" + project.title + "\"? This can't be undone.")) return;
+		const updates: Record<string, unknown> = removeProject(this._user!, project);
+		this._forgetProjects([project], updates);
 		this._save(updates);
 	}
 
 	/** Saves a project's song as a .json file, like File > Export does. */
 	private async _downloadProject(project: ProjectInfo): Promise<void> {
 		try {
-			// The open project's latest edits are in the editor, maybe not saved yet.
-			const song: Song = this._session.active && this._session.projectId == project.id ? this._doc.song : new Song(await this._loadSong(project));
+			const song: Song = new Song(await this._latestSong(project));
 			save(new Blob([JSON.stringify(song.toJsonObject(), null, "\t")], { type: "application/json" }), project.title + ".json");
 		} catch (error) {
 			this._fail(error);
@@ -672,12 +1020,17 @@ export class HubPrompt implements Prompt {
 		this._importFiles(files);
 	}
 
+	/** Files can be imported into the folder being shown, unless the account can only view it. */
+	private get _canImport(): boolean {
+		return this._data != null && this._canEdit(this._location.place);
+	}
+
 	private _whenFilesDraggedOver = (event: DragEvent): void => {
 		if (!event.dataTransfer!.types.includes("Files")) return;
 		// Otherwise the browser leaves the page to show the file.
 		event.preventDefault();
-		event.dataTransfer!.dropEffect = this._data == null ? "none" : "copy";
-		this.container.classList.toggle("fileDrop", this._data != null);
+		event.dataTransfer!.dropEffect = this._canImport ? "copy" : "none";
+		this.container.classList.toggle("fileDrop", this._canImport);
 	}
 
 	private _whenFilesDragLeft = (event: DragEvent): void => {
@@ -688,15 +1041,15 @@ export class HubPrompt implements Prompt {
 		if (!event.dataTransfer!.types.includes("Files")) return;
 		event.preventDefault();
 		this.container.classList.remove("fileDrop");
-		this._importFiles(Array.from(event.dataTransfer!.files));
+		if (this._canImport) this._importFiles(Array.from(event.dataTransfer!.files));
 	}
 
-	/** Makes a project from each .json song, like File > Import does, first in the section being shown. */
+	/** Makes a project from each .json song, like File > Import does, first in the folder being shown. */
 	private async _importFiles(files: File[]): Promise<void> {
 		if (this._data == null || files.length == 0) return;
 		const user: AccountUser = this._user!;
-		const folder: string = this._section;
-		const projects: ProjectInfo[] = this._projectsIn(folder);
+		const { place, folder } = this._location;
+		const projects: ProjectInfo[] = this._projectsIn(this._location);
 		const firstOrder: number = (projects.length == 0 ? 0 : projects[0].order) - files.length;
 		const failures: string[] = [];
 		this._error = "";
@@ -708,7 +1061,7 @@ export class HubPrompt implements Prompt {
 				if (typeof json != "object" || json == null) throw new Error("it isn't a song");
 				const song: Song = new Song();
 				song.fromJsonObject(json);
-				const project: ProjectInfo = await createProject(user, song.toBase64String(), folder, firstOrder + index, false, defaultThumbnailSource);
+				const project: ProjectInfo = await createProject(user, place, song.toBase64String(), folder, firstOrder + index, false, defaultThumbnailSource);
 				this._data!.projects.push(project);
 			} catch (error) {
 				failures.push(file.name + " (" + describeError(error) + ")");
@@ -723,8 +1076,8 @@ export class HubPrompt implements Prompt {
 	private async _createProject(choice: string): Promise<void> {
 		const user: AccountUser = this._user!;
 		// Templates are made by turning projects into them, so new songs are always projects.
-		const folder: string = this._section;
-		const projects: ProjectInfo[] = this._projectsIn(folder);
+		const { place, folder } = this._location;
+		const projects: ProjectInfo[] = this._projectsIn(this._location);
 		// New projects go first.
 		const order: number = projects.length == 0 ? 0 : projects[0].order - 1;
 		this._error = "";
@@ -735,17 +1088,17 @@ export class HubPrompt implements Prompt {
 				const song: string = this._doc.song.toBase64String();
 				// Keep the thumbnail chosen for the project the song came from.
 				const thumbnailSource: ThumbnailSource = this._session.active ? this._session.thumbnailSource : defaultThumbnailSource;
-				project = await createProject(user, song, folder, order, false, thumbnailSource);
+				project = await createProject(user, place, song, folder, order, false, thumbnailSource);
 				// Keep saving the song in the editor to its new project.
-				this._session.attach(project.id, song, thumbnailSource);
+				this._session.attach(project.id, place, false, song, thumbnailSource);
 			} else if (choice == "blank") {
 				const song: Song = new Song();
 				setDefaultInstruments(song);
 				song.scale = this._doc.prefs.defaultScale;
-				project = await createProject(user, song.toBase64String(), folder, order, false, defaultThumbnailSource);
+				project = await createProject(user, place, song.toBase64String(), folder, order, false, defaultThumbnailSource);
 			} else {
-				const source: ProjectInfo = this._data!.projects.find((project: ProjectInfo) => project.id == choice)!;
-				project = await copyProject(user, source, source.title, folder, order, false);
+				const template: ProjectInfo = this._data!.projects.find((project: ProjectInfo) => project.id == choice)!;
+				project = await createProject(user, place, await this._latestSong(template), folder, order, false, template.thumbnailSource);
 			}
 			if (this._closed) return;
 			this._data!.projects.push(project);
@@ -760,18 +1113,19 @@ export class HubPrompt implements Prompt {
 	}
 
 	private async _openProject(project: ProjectInfo): Promise<void> {
-		if (this._session.active && this._session.projectId == project.id) {
+		if (this._isOpen(project)) {
 			this._close();
 			return;
 		}
+		const canEdit: boolean = this._canEdit(project.place);
 		this._showMessage("Opening " + project.title + "…");
 		try {
 			// Finish saving the song being replaced while downloading the new one.
 			const [, song] = await Promise.all([this._session.flush(), this._loadSong(project)]);
 			if (this._closed) return;
-			this._session.open(project.id, song, project.thumbnailSource);
+			this._session.open(project.id, project.place, !canEdit, song, project.thumbnailSource);
 			// Projects saved before thumbnails showed patterns get one right away.
-			if (project.thumbnail == "") this._session.setThumbnailSource(project.thumbnailSource);
+			if (project.thumbnail == "" && canEdit) this._session.setThumbnailSource(project.thumbnailSource);
 		} catch (error) {
 			this._fail(error);
 		}
@@ -780,7 +1134,7 @@ export class HubPrompt implements Prompt {
 	private _loadSong(project: ProjectInfo): Promise<string> {
 		let load: Promise<string> | undefined = this._songLoads[project.id];
 		if (load == undefined) {
-			load = loadProjectSong(this._user!, project.id);
+			load = loadProjectSong(this._user!, project.place, project.id);
 			this._songLoads[project.id] = load;
 			// Try again next time. Opening the project reports the error.
 			load.catch(() => delete this._songLoads[project.id]);
@@ -789,36 +1143,320 @@ export class HubPrompt implements Prompt {
 	}
 
 	private _createFolder = (): void => {
-		const data: HubData = this._data!;
-		const folder: FolderInfo = { id: newId(), name: "New folder", order: data.folders.reduce((max: number, folder: FolderInfo) => Math.max(max, folder.order + 1), 0) };
-		data.folders.push(folder);
-		this._section = folder.id;
+		const { place, folder: parent } = this._location;
+		const folder: FolderInfo = { id: newId(), place, name: "New folder", parent };
+		this._data!.folders.push(folder);
 		this._search.value = "";
 		this._error = "";
-		this._save({ ["folders/" + folder.id]: { name: folder.name, order: folder.order } });
-		this._renameFolder(folder, this._body.querySelector<HTMLElement>(".hubSectionName")!);
+		this._save({ [placePath(this._user!, place) + "folders/" + folder.id]: { name: folder.name, parent } });
+		this._renameFolder(folder);
 	}
 
-	private _renameFolder(folder: FolderInfo, heading: HTMLElement): void {
-		this._editName(heading, folder.name, maxFolderNameLength, null, (name: string) => {
+	private _renameFolder(folder: FolderInfo): void {
+		this._editName(this._folderLabels[folder.id], folder.name, maxFolderNameLength, (name: string) => {
 			folder.name = name;
-			this._save({ ["folders/" + folder.id + "/name"]: name });
+			this._save({ [placePath(this._user!, folder.place) + "folders/" + folder.id + "/name"]: name });
 		});
 	}
 
+	/** Deletes a folder with everything in it, except shared folders, which move to the top level. */
 	private _deleteFolder(folder: FolderInfo): void {
-		if (!window.confirm("Delete the folder \"" + folder.name + "\"? Its projects will move to Projects.")) return;
 		const data: HubData = this._data!;
-		const moved: ProjectInfo[] = this._projectsIn(folder.id);
-		const projects: ProjectInfo[] = this._projectsIn(looseSection).concat(moved);
-		const updates: Record<string, unknown> = { ["folders/" + folder.id]: null };
-		for (const project of moved) {
-			project.folder = looseSection;
-			updates["projects/" + project.id + "/folder"] = looseSection;
+		const folders: FolderInfo[] = data.folders.filter((other: FolderInfo) => other.place == folder.place && this._isWithin(folder.place, other.id, folder.id));
+		const projects: ProjectInfo[] = data.projects.filter((project: ProjectInfo) => project.place == folder.place && !project.template && this._isWithin(folder.place, this._existingFolder(folder.place, project.folder), folder.id));
+		const contents: string = projects.length == 0 ? "" : projects.length == 1 ? " and the song in it" : " and the " + projects.length + " songs in it";
+		if (!window.confirm("Delete the folder \"" + folder.name + "\"" + contents + "? This can't be undone.")) return;
+		const user: AccountUser = this._user!;
+		const updates: Record<string, unknown> = {};
+		for (const other of folders) updates[placePath(user, other.place) + "folders/" + other.id] = null;
+		for (const project of projects) Object.assign(updates, removeProject(user, project));
+		for (const shared of data.shared) {
+			if (folder.place != "" || !this._isWithin("", this._existingFolder("", shared.parent), folder.id)) continue;
+			shared.parent = "";
+			updates[this._personalPath + "shared/" + shared.id + "/parent"] = "";
 		}
-		data.folders = data.folders.filter((other: FolderInfo) => other != folder);
-		this._section = looseSection;
-		this._save({ ...updates, ...this._renumber(projects) });
+		this._forgetProjects(projects, updates);
+		data.folders = data.folders.filter((other: FolderInfo) => !folders.includes(other));
+		this._save(updates);
+	}
+
+	private _createSharedFolder = (): void => {
+		const user: AccountUser = this._user!;
+		const id: string = newId();
+		const shared: SharedFolderInfo = {
+			id, place: sharedPlace(id), name: "New shared folder", parent: this._location.folder, role: "owner",
+			members: [{ uid: user.uid, ...describeMember(user, "owner") }],
+			link: newId(), linkRole: "editor", invited: [],
+		};
+		this._data!.shared.push(shared);
+		this._search.value = "";
+		this._error = "";
+		this._save({
+			["shared/" + id + "/info"]: { name: shared.name, created: Date.now() },
+			["shared/" + id + "/members/" + user.uid]: describeMember(user, "owner"),
+			["shared/" + id + "/link"]: shared.link,
+			["links/" + shared.link]: { folder: id, role: shared.linkRole },
+			[this._personalPath + "shared/" + id]: { parent: shared.parent },
+		});
+		this._renameShared(shared);
+	}
+
+	private _renameShared(shared: SharedFolderInfo): void {
+		this._editName(this._folderLabels[shared.id], shared.name, maxFolderNameLength, (name: string) => {
+			shared.name = name;
+			this._save({ ["shared/" + shared.id + "/info/name"]: name });
+		});
+	}
+
+	/** Deletes a shared folder and everything in it, for everyone. */
+	private _deleteShared(shared: SharedFolderInfo): void {
+		if (!window.confirm("Delete the shared folder \"" + shared.name + "\" and everything in it, for everyone in it? This can't be undone.")) return;
+		const updates: Record<string, unknown> = {
+			["shared/" + shared.id]: null,
+			["links/" + shared.link]: null,
+			[this._personalPath + "shared/" + shared.id]: null,
+		};
+		for (const invited of shared.invited) updates["invites/" + invited.key + "/" + shared.id] = null;
+		this._forgetShared(shared, updates);
+		this._save(updates);
+	}
+
+	private _leaveShared(shared: SharedFolderInfo): void {
+		if (!window.confirm("Leave \"" + shared.name + "\"? You'll need a new invitation to get back in.")) return;
+		const updates: Record<string, unknown> = {
+			["shared/" + shared.id + "/members/" + this._user!.uid]: null,
+			[this._personalPath + "shared/" + shared.id]: null,
+		};
+		this._forgetShared(shared, updates);
+		this._save(updates);
+	}
+
+	/** Drops a shared folder the account isn't in anymore from the hub. */
+	private _forgetShared(shared: SharedFolderInfo, updates: Record<string, unknown>): void {
+		const data: HubData = this._data!;
+		this._forgetProjects(data.projects.filter((project: ProjectInfo) => project.place == shared.place), updates);
+		data.folders = data.folders.filter((folder: FolderInfo) => folder.place != shared.place);
+		data.shared = data.shared.filter((other: SharedFolderInfo) => other != shared);
+	}
+
+	/** Joins the shared folder of an invite link, and shows it. */
+	private async _join(code: string): Promise<void> {
+		const user: AccountUser = this._user!;
+		this._showMessage("Joining the shared folder…");
+		try {
+			const link: SharedLink | null = await findSharedLink(user, code);
+			if (link == null) throw new Error("This invite link doesn't work anymore. Ask for a new one.");
+			if (!this._data!.shared.some((shared: SharedFolderInfo) => shared.id == link.folder)) {
+				await updateHub(user, {
+					["shared/" + link.folder + "/members/" + user.uid]: describeMember(user, link.role),
+					// The database rules check that the account was given this link.
+					[this._personalPath + "shared/" + link.folder]: { parent: "", code },
+				});
+				this._data = await loadHub(user);
+			}
+			this._location = { place: sharedPlace(link.folder), folder: "" };
+		} catch (error) {
+			console.error(error);
+			this._error = "Couldn't join the shared folder: " + describeError(error);
+		}
+		if (!this._closed) this._render();
+	}
+
+	private async _acceptInvite(invite: InviteInfo): Promise<void> {
+		const user: AccountUser = this._user!;
+		const key: string = emailKey(user.email!);
+		this._error = "";
+		this._showMessage("Joining " + invite.name + "…");
+		try {
+			await updateHub(user, {
+				["shared/" + invite.folder + "/members/" + user.uid]: describeMember(user, invite.role),
+				["shared/" + invite.folder + "/invited/" + key]: null,
+				["invites/" + key + "/" + invite.folder]: null,
+				[this._personalPath + "shared/" + invite.folder]: { parent: "" },
+			});
+		} catch (error) {
+			this._fail(error);
+			return;
+		}
+		this._location = { place: sharedPlace(invite.folder), folder: "" };
+		this._load(user);
+	}
+
+	private _declineInvite(invite: InviteInfo): void {
+		const data: HubData = this._data!;
+		const key: string = emailKey(this._user!.email!);
+		data.invites = data.invites.filter((other: InviteInfo) => other != invite);
+		this._error = "";
+		this._save({
+			["shared/" + invite.folder + "/invited/" + key]: null,
+			["invites/" + key + "/" + invite.folder]: null,
+		});
+	}
+
+	private _openSharing(shared: SharedFolderInfo): void {
+		this._sharing = shared.id;
+		this._error = "";
+		this._render();
+		this._body.querySelector<HTMLElement>(".hubDialog")?.focus();
+	}
+
+	private _roleSelect(role: Role): HTMLSelectElement {
+		return select(
+			option({ value: "editor", selected: role == "editor" }, roleNames.editor),
+			option({ value: "viewer", selected: role == "viewer" }, roleNames.viewer),
+		);
+	}
+
+	/** Who's in a shared folder, and for the owner, ways to invite people and change what they can do. */
+	private _sharingDialog(shared: SharedFolderInfo): HTMLDivElement {
+		const user: AccountUser = this._user!;
+		const isOwner: boolean = shared.role == "owner";
+		const dialog: HTMLDivElement = div({ class: "hubDialog", tabindex: "-1" }, div({ class: "hubDialogHeading" }, (isOwner ? "Share " : "People in ") + "\"" + shared.name + "\""));
+
+		if (isOwner) {
+			const emailInput: HTMLInputElement = input({ type: "email", class: "hubTextInput", placeholder: "Their Google account's email" });
+			const emailRole: HTMLSelectElement = this._roleSelect("editor");
+			const inviteButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Invite");
+			const invite = (): void => this._inviteByEmail(shared, emailInput.value, emailRole.value as Role);
+			inviteButton.addEventListener("click", invite);
+			emailInput.addEventListener("keydown", (event: KeyboardEvent) => {
+				if (event.key == "Enter") invite();
+			});
+
+			const link: string = makeJoinLink(shared.link);
+			const linkInput: HTMLInputElement = input({ type: "text", class: "hubTextInput", readonly: "", value: link });
+			const copyButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Copy link");
+			copyButton.addEventListener("click", () => {
+				linkInput.select();
+				const copied = (): void => {
+					copyButton.textContent = "Copied";
+					window.setTimeout(() => { copyButton.textContent = "Copy link"; }, 1500);
+				};
+				if (navigator.clipboard != undefined) {
+					navigator.clipboard.writeText(link).then(copied, () => { document.execCommand("copy"); copied(); });
+				} else {
+					document.execCommand("copy");
+					copied();
+				}
+			});
+			linkInput.addEventListener("focus", () => linkInput.select());
+			const linkRole: HTMLSelectElement = this._roleSelect(shared.linkRole);
+			linkRole.addEventListener("change", () => this._setLinkRole(shared, linkRole.value as Role));
+			const resetButton: HTMLButtonElement = button({ class: "hubSmallButton", title: "Makes a new link. The old one stops working, but people who joined with it stay." }, "Reset link");
+			resetButton.addEventListener("click", () => this._resetLink(shared));
+
+			dialog.append(
+				div({ class: "hubDialogLabel" }, "Invite by email"),
+				div({ class: "hubDialogRow" }, emailInput, div({ class: "selectContainer" }, emailRole), inviteButton),
+				div({ class: "hubDialogLabel" }, "Or share a link. Anyone signed in who opens it joins."),
+				div({ class: "hubDialogRow" }, linkInput, copyButton),
+				div({ class: "hubDialogRow" }, span({ class: "hubDim" }, "People joining with it"), div({ class: "selectContainer" }, linkRole), resetButton),
+			);
+		}
+
+		const list: HTMLDivElement = div({ class: "hubMembers" });
+		const members: MemberInfo[] = shared.members.slice().sort((a: MemberInfo, b: MemberInfo) => Number(b.role == "owner") - Number(a.role == "owner") || (a.name || a.email).localeCompare(b.name || b.email));
+		for (const member of members) {
+			const name: string = (member.name || member.email || "Someone") + (member.uid == user.uid ? " (you)" : "");
+			const row: HTMLDivElement = div({ class: "hubMember" }, div({ class: "hubMemberName" }, div(name), member.email == "" || member.name == "" ? "" : div({ class: "hubDim" }, member.email)));
+			if (isOwner && member.role != "owner") {
+				const roleSelect: HTMLSelectElement = this._roleSelect(member.role);
+				roleSelect.addEventListener("change", () => {
+					member.role = roleSelect.value as Role;
+					this._save({ ["shared/" + shared.id + "/members/" + member.uid + "/role"]: member.role });
+				});
+				const removeButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Remove");
+				removeButton.addEventListener("click", () => this._removeMember(shared, member));
+				row.append(div({ class: "selectContainer" }, roleSelect), removeButton);
+			} else {
+				row.appendChild(span({ class: "hubDim" }, roleNames[member.role]));
+			}
+			list.appendChild(row);
+		}
+		for (const invited of shared.invited) {
+			const cancelButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Cancel");
+			cancelButton.addEventListener("click", () => this._cancelInvite(shared, invited));
+			// Emails can't contain commas, so this turns the key back into the email.
+			list.appendChild(div({ class: "hubMember" },
+				div({ class: "hubMemberName" }, div(invited.key.replace(/,/g, ".")), div({ class: "hubDim" }, "Invited, hasn't accepted yet")),
+				span({ class: "hubDim" }, roleNames[invited.role]),
+				cancelButton,
+			));
+		}
+
+		const doneButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Done");
+		const close = (): void => {
+			this._sharing = null;
+			this._error = "";
+			this._render();
+		};
+		doneButton.addEventListener("click", close);
+		dialog.append(
+			div({ class: "hubDialogLabel" }, "People in this folder"),
+			list,
+			this._error == "" ? "" : p({ class: "hubError" }, this._error),
+			div({ class: "hubDialogButtons" }, doneButton),
+		);
+		// Keep typing from reaching the editor's shortcuts; Escape closes the dialog rather than the hub.
+		dialog.addEventListener("keydown", (event: KeyboardEvent) => {
+			event.stopPropagation();
+			if (event.key == "Escape") close();
+		});
+		const backdrop: HTMLDivElement = div({ class: "hubDialogBackdrop" }, dialog);
+		backdrop.addEventListener("click", (event: Event) => {
+			if (event.target == backdrop) close();
+		});
+		return backdrop;
+	}
+
+	private _inviteByEmail(shared: SharedFolderInfo, email: string, role: Role): void {
+		const user: AccountUser = this._user!;
+		const trimmed: string = email.trim();
+		const key: string = emailKey(trimmed);
+		if (!/^[^\s@,]+@[^\s@,]+$/.test(trimmed)) {
+			this._error = "That doesn't look like an email address.";
+		} else if (shared.members.some((member: MemberInfo) => member.email != "" && emailKey(member.email) == key)) {
+			this._error = "They're already in this folder.";
+		}
+		if (this._error != "") {
+			this._render();
+			return;
+		}
+		shared.invited = shared.invited.filter((invited: InvitedInfo) => invited.key != key).concat({ key, role });
+		this._save({
+			["shared/" + shared.id + "/invited/" + key]: role,
+			["invites/" + key + "/" + shared.id]: { name: shared.name, from: user.displayName ?? user.email ?? "Someone", role },
+		});
+	}
+
+	private _cancelInvite(shared: SharedFolderInfo, invited: InvitedInfo): void {
+		shared.invited = shared.invited.filter((other: InvitedInfo) => other != invited);
+		this._save({
+			["shared/" + shared.id + "/invited/" + invited.key]: null,
+			["invites/" + invited.key + "/" + shared.id]: null,
+		});
+	}
+
+	private _removeMember(shared: SharedFolderInfo, member: MemberInfo): void {
+		if (!window.confirm("Remove " + (member.name || member.email || "them") + " from \"" + shared.name + "\"?")) return;
+		shared.members = shared.members.filter((other: MemberInfo) => other != member);
+		this._save({ ["shared/" + shared.id + "/members/" + member.uid]: null });
+	}
+
+	private _setLinkRole(shared: SharedFolderInfo, role: Role): void {
+		shared.linkRole = role;
+		this._save({ ["links/" + shared.link]: { folder: shared.id, role } });
+	}
+
+	/** Replaces the invite link with a new one, so the old one stops working. */
+	private _resetLink(shared: SharedFolderInfo): void {
+		const old: string = shared.link;
+		shared.link = newId();
+		this._save({
+			["links/" + old]: null,
+			["links/" + shared.link]: { folder: shared.id, role: shared.linkRole },
+			["shared/" + shared.id + "/link"]: shared.link,
+		});
 	}
 
 	private _signOut = async (): Promise<void> => {
@@ -833,6 +1471,8 @@ export class HubPrompt implements Prompt {
 		this._session.setUser(null);
 		this._user = null;
 		this._data = null;
+		this._location = topLevel;
+		this._sharing = null;
 		if (!this._closed) this._showSignIn("");
 	}
 }

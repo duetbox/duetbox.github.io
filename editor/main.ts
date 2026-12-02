@@ -12,10 +12,12 @@ import {ChangePreset} from "./changes";
 import {getInviteCodeFromUrl} from "./DuetNetwork";
 import {getSongLinkIdFromUrl, openSongLink} from "./SongLinks";
 import {wasSignedIn} from "./Account";
+import {takeJoinCodeFromUrl} from "./Projects";
 
 
 // DuetBox: read before creating the document, which removes the query from the URL when the browser URL is hidden.
 const songLinkId: string | null = getSongLinkIdFromUrl();
+const folderJoinCode: string | null = takeJoinCodeFromUrl();
 // DuetBox: a visit to the site itself, rather than a song URL or a reload of a tab already in use.
 const freshVisit: boolean = window.location.hash == "" && window.sessionStorage.getItem("currentUndoIndex") == null;
 
@@ -35,8 +37,11 @@ if (duetInviteCode != null) editor.openDuetInvite(duetInviteCode);
 // DuetBox: opened from a short song link, so load the song saved under it.
 if (songLinkId != null) openSongLink(doc, songLinkId);
 
+// DuetBox: opened from a shared folder's invite link, so join it in the song hub.
+if (folderJoinCode != null) editor.openFolderInvite(folderJoinCode);
+
 // DuetBox: someone with an account sees their pinned project or the song hub when visiting.
-if (wasSignedIn()) editor.restoreAccount(freshVisit && songLinkId == null && duetInviteCode == null);
+if (wasSignedIn()) editor.restoreAccount(freshVisit && songLinkId == null && duetInviteCode == null && folderJoinCode == null);
 
 // Fade-in transitions
 editor.mainLayer.className += " load";

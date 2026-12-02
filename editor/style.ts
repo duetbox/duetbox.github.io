@@ -1696,60 +1696,58 @@ html {
 .beepboxEditor .hubMain {
 	flex-grow: 1;
 	display: flex;
-	gap: 20px;
+	flex-direction: column;
+	gap: 12px;
 	width: 100%;
 	max-width: 1100px;
 	box-sizing: border-box;
 	margin: 0 auto;
 	padding: 16px;
 }
-.beepboxEditor .hubSidebar {
-	width: 170px;
-	flex-shrink: 0;
-	align-self: flex-start;
-	position: sticky;
-	top: 0;
-	display: flex;
-	flex-direction: column;
-	gap: 4px;
-}
-.beepboxEditor button.hubTab {
-	flex-shrink: 0;
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 0.5em;
-	padding: 0 0.8em;
-	border-radius: 999px;
-	background: transparent;
-	text-align: left;
-}
-.beepboxEditor button.hubTab:hover {
-	background: ${ColorConfig.uiWidgetBackground};
-}
-.beepboxEditor button.hubTab.selected {
-	background: ${ColorConfig.uiWidgetFocus};
-}
-.beepboxEditor button.hubTab.dropTarget {
-	box-shadow: inset 0 0 0 2px ${ColorConfig.hoverPreview};
-}
-.beepboxEditor .hubTabName {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.beepboxEditor .hubContent {
-	flex-grow: 1;
-	min-width: 0;
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-}
 .beepboxEditor .hubToolbar {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 6px;
 	min-height: var(--button-size);
+}
+.beepboxEditor .hubPath {
+	flex-grow: 1;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	font-size: 1.15em;
+}
+.beepboxEditor button.hubUpButton {
+	flex-shrink: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--button-size);
+	padding: 0;
+	margin-right: 4px;
+}
+.beepboxEditor button.hubCrumb {
+	min-width: 2em;
+	padding: 0 0.4em;
+	background: transparent;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: inherit;
+}
+.beepboxEditor button.hubCrumb:hover {
+	background: ${ColorConfig.uiWidgetBackground};
+}
+.beepboxEditor button.hubCrumb.current {
+	flex-shrink: 0;
+	max-width: 60%;
+	font-weight: bold;
+	color: ${ColorConfig.primaryText};
+}
+.beepboxEditor button.hubCrumb.dropTarget {
+	box-shadow: inset 0 0 0 2px ${ColorConfig.hoverPreview};
 }
 .beepboxEditor .hubSectionName {
 	flex-grow: 1;
@@ -1850,6 +1848,155 @@ html {
 	border-radius: 4px;
 	background: ${ColorConfig.uiWidgetBackground};
 	color: ${ColorConfig.primaryText};
+}
+.beepboxEditor .hubFolder {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 4px 8px 10px;
+	border-radius: 8px;
+	border: 2px solid ${ColorConfig.uiWidgetBackground};
+	background: ${ColorConfig.uiWidgetBackground};
+	cursor: pointer;
+	min-width: 0;
+}
+.beepboxEditor .hubFolder:hover {
+	border-color: ${ColorConfig.uiWidgetFocus};
+}
+.beepboxEditor .hubFolder.dragging {
+	opacity: 0.4;
+}
+.beepboxEditor .hubFolder.dropTarget {
+	border-color: ${ColorConfig.hoverPreview};
+}
+.beepboxEditor .hubFolderIcon {
+	flex-shrink: 0;
+	width: 28px;
+	height: 28px;
+	color: ${ColorConfig.indicatorPrimary};
+}
+.beepboxEditor .hubFolderText {
+	flex-grow: 1;
+	min-width: 0;
+	font-size: 0.85em;
+}
+.beepboxEditor .hubFolderName {
+	font-weight: bold;
+	font-size: 1.1em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.beepboxEditor .hubFolderDetail {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.beepboxEditor .hubFolderText input.hubNameInput {
+	width: 100%;
+	box-sizing: border-box;
+}
+.beepboxEditor .hubInvites {
+	flex-shrink: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 10px max(16px, calc((100% - 1100px) / 2));
+	border-bottom: 2px solid ${ColorConfig.uiWidgetBackground};
+}
+.beepboxEditor .hubInvite {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.beepboxEditor .hubInvite .hubFolderIcon {
+	width: 22px;
+	height: 22px;
+}
+.beepboxEditor .hubInviteText {
+	flex-grow: 1;
+	min-width: 0;
+}
+.beepboxEditor .hubDialogBackdrop {
+	position: absolute;
+	inset: 0;
+	z-index: 1;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 16px;
+	background: rgba(0, 0, 0, 0.5);
+}
+.beepboxEditor .hubDialog {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	width: 100%;
+	max-width: 480px;
+	max-height: 100%;
+	overflow-y: auto;
+	box-sizing: border-box;
+	padding: 16px;
+	border-radius: 8px;
+	border: 2px solid ${ColorConfig.uiWidgetBackground};
+	background: ${ColorConfig.editorBackground};
+	outline: none;
+}
+.beepboxEditor .hubDialogHeading {
+	font-size: 1.3em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.beepboxEditor .hubDialogLabel {
+	margin-top: 6px;
+	color: ${ColorConfig.secondaryText};
+}
+.beepboxEditor .hubDialogRow {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.beepboxEditor .hubDialogRow .selectContainer {
+	flex-shrink: 0;
+	width: 8em;
+}
+.beepboxEditor .hubDialogRow .hubDim {
+	flex-grow: 1;
+}
+.beepboxEditor input.hubTextInput {
+	flex-grow: 1;
+	min-width: 0;
+	text-align: left;
+}
+.beepboxEditor .hubMembers {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.beepboxEditor .hubMember {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.beepboxEditor .hubMember .selectContainer {
+	flex-shrink: 0;
+	width: 8em;
+}
+.beepboxEditor .hubMemberName {
+	flex-grow: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.beepboxEditor .hubDialogButtons {
+	display: flex;
+	justify-content: flex-end;
+	margin-top: 6px;
+}
+.beepboxEditor .hubMainError {
+	padding: 0 max(16px, calc((100% - 1100px) / 2)) 16px;
 }
 
 .beepboxEditor .song-settings-area {
@@ -2146,16 +2293,17 @@ li.select2-results__option[role=group] > strong:hover {
 		margin: 0;
 	}
 	.beepboxEditor .hubMain {
-		flex-direction: column;
-		gap: 12px;
+		gap: 10px;
 		padding: 12px 8px;
 	}
-	.beepboxEditor .hubSidebar {
-		position: static;
-		width: auto;
-		align-self: stretch;
-		flex-direction: row;
-		overflow-x: auto;
+	.beepboxEditor .hubPath {
+		flex-basis: 100%;
+	}
+	.beepboxEditor .hubInvite {
+		flex-wrap: wrap;
+	}
+	.beepboxEditor .hubDialogBackdrop {
+		padding: 8px;
 	}
 	.beepboxEditor .hubGrid {
 		grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
