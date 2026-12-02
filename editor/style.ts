@@ -1869,6 +1869,12 @@ html {
 .beepboxEditor .hubFolder.dropTarget {
 	border-color: ${ColorConfig.hoverPreview};
 }
+.beepboxEditor .hubFolder.dropBefore {
+	box-shadow: -4px 0 0 ${ColorConfig.hoverPreview};
+}
+.beepboxEditor .hubFolder.dropAfter {
+	box-shadow: 4px 0 0 ${ColorConfig.hoverPreview};
+}
 .beepboxEditor .hubFolderIcon {
 	flex-shrink: 0;
 	width: 28px;

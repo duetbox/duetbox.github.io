@@ -58,6 +58,7 @@ The **Song Hub** button next to it opens the hub, a full page listing all your s
 - **Folders** work like a file explorer: they show as tiles among the cards, and opening one shows what's inside, with a path bar (Projects › Band › Demos) and a back button above.
   **New folder** makes a folder in the one being shown, so folders can be nested. A folder's **⋯** menu renames or deletes it (with everything in it).
   Drag a card onto another card to reorder it, onto a folder tile or a part of the path bar to move it there, or onto the strip to turn it into a template. Folders can be dragged into other folders the same way.
+  To rearrange folders, drop a folder near the left or right edge of another folder tile; dropping it in the middle puts it inside. In shared folders the order is shared, but each member arranges shared folders among their own folders.
 - **Shared folders** (**New shared folder**, at the top level or in your own folders) are shared between several accounts. Folders made inside one are shared too.
   Its **Share…** menu item (or the **Share** button while it's open) invites people:
   - **By email**: type someone's Google account email. The invitation waits at the top of their hub until they accept or decline it.

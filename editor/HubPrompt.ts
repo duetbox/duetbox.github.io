@@ -37,6 +37,8 @@ type Crumb = HubLocation & { readonly name: string };
 
 /** A shared folder can only be moved among the account's own folders, since it's only placed there for this account. */
 type Dragged = { kind: "project", project: ProjectInfo } | { kind: "folder", folder: FolderInfo } | { kind: "shared", shared: SharedFolderInfo };
+/** What a folder tile shows: one of the account's own folders, a folder in a shared folder, or a shared folder itself. */
+type FolderItem = FolderInfo | SharedFolderInfo;
 
 const roleNames: Record<Role, string> = {
 	owner: "Owner",
@@ -50,6 +52,10 @@ function describeError(error: unknown): string {
 
 function byName(a: { name: string }, b: { name: string }): number {
 	return a.name.localeCompare(b.name);
+}
+
+function byOrder(a: FolderItem, b: FolderItem): number {
+	return a.order - b.order || byName(a, b);
 }
 
 /** Channel colors by the kind of channel a thumbnail shows, see describeThumbnail. */
@@ -329,15 +335,18 @@ export class HubPrompt implements Prompt {
 	}
 
 	private _foldersIn(location: HubLocation): FolderInfo[] {
-		return this._data!.folders
-			.filter((folder: FolderInfo) => folder.place == location.place && folder.id != location.folder && this._existingFolder(folder.place, folder.parent) == location.folder)
-			.sort(byName);
+		return this._data!.folders.filter((folder: FolderInfo) => folder.place == location.place && folder.id != location.folder && this._existingFolder(folder.place, folder.parent) == location.folder);
 	}
 
 	/** The shared folders the account put in one of its own folders. */
 	private _sharedIn(location: HubLocation): SharedFolderInfo[] {
 		if (location.place != "") return [];
-		return this._data!.shared.filter((shared: SharedFolderInfo) => this._existingFolder("", shared.parent) == location.folder).sort(byName);
+		return this._data!.shared.filter((shared: SharedFolderInfo) => this._existingFolder("", shared.parent) == location.folder);
+	}
+
+	/** The folders and shared folders in a folder, in the order they're shown. */
+	private _folderItemsIn(location: HubLocation): FolderItem[] {
+		return [...this._sharedIn(location), ...this._foldersIn(location)].sort(byOrder);
 	}
 
 	/** The folders from the top level down to the one being shown. */
@@ -396,8 +405,7 @@ export class HubPrompt implements Prompt {
 
 		const grid: HTMLDivElement = div({ class: "hubGrid" });
 		if (query == "") {
-			for (const shared of this._sharedIn(location)) grid.appendChild(this._sharedTile(shared, true));
-			for (const folder of this._foldersIn(location)) grid.appendChild(this._folderTile(folder, canEdit));
+			for (const item of this._folderItemsIn(location)) grid.appendChild("role" in item ? this._sharedTile(item, true) : this._folderTile(item, canEdit));
 			for (const project of this._projectsIn(location)) grid.appendChild(this._card(project, canEdit));
 			if (grid.childElementCount == 0) {
 				grid.appendChild(p({ class: "hubDim hubEmpty" }, canEdit
@@ -573,7 +581,7 @@ export class HubPrompt implements Prompt {
 	}
 
 	/** A folder in the grid: clicking opens it, and projects and folders can be dropped on it. */
-	private _tile(id: string, name: string, detail: string, shared: boolean, location: HubLocation, menu: HTMLElement | string, dragged: Dragged | null): HTMLDivElement {
+	private _tile(id: string, name: string, detail: string, shared: boolean, location: HubLocation, menu: HTMLElement | string, dragged: Exclude<Dragged, { kind: "project" }> | null): HTMLDivElement {
 		const label: HTMLDivElement = div({ class: "hubFolderName", title: name }, name);
 		this._folderLabels[id] = label;
 		const tile: HTMLDivElement = div({ class: "hubFolder", draggable: String(dragged != null), title: "Open " + name },
@@ -582,6 +590,7 @@ export class HubPrompt implements Prompt {
 			menu,
 		);
 		tile.addEventListener("click", () => this._go(location));
+		if (dragged != null) this._makeReorderable(tile, dragged.kind == "folder" ? dragged.folder : dragged.shared, location);
 		this._makeDropTarget(tile, location);
 		if (dragged != null) {
 			tile.addEventListener("dragstart", (event: DragEvent) => {
@@ -596,6 +605,61 @@ export class HubPrompt implements Prompt {
 			});
 		}
 		return tile;
+	}
+
+	/**
+	 * Lets folders next to a folder tile be dropped near its sides to put them before or after it.
+	 * Dropped elsewhere they go inside it, which _makeDropTarget handles, so this runs first and stops it.
+	 */
+	private _makeReorderable(tile: HTMLElement, item: FolderItem, location: HubLocation): void {
+		const sideOf = (event: DragEvent): { moved: FolderItem, after: boolean } | null => {
+			const dragged: Dragged | null = this._dragged;
+			if (dragged == null || dragged.kind == "project") return null;
+			const moved: FolderItem = dragged.kind == "folder" ? dragged.folder : dragged.shared;
+			if (moved == item || !this._folderItemsIn(this._location).includes(moved)) return null;
+			const rect: DOMRect = tile.getBoundingClientRect();
+			// Folders that can't go inside reorder wherever they're dropped.
+			const edge: number = this._canDrop(dragged, location) ? rect.width / 4 : rect.width / 2;
+			if (event.clientX < rect.left + edge) return { moved, after: false };
+			if (event.clientX > rect.right - edge) return { moved, after: true };
+			return null;
+		};
+		tile.addEventListener("dragover", (event: DragEvent) => {
+			const side: { moved: FolderItem, after: boolean } | null = sideOf(event);
+			tile.classList.toggle("dropBefore", side != null && !side.after);
+			tile.classList.toggle("dropAfter", side != null && side.after);
+			if (side == null) return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			tile.classList.remove("dropTarget");
+		});
+		tile.addEventListener("dragleave", (event: DragEvent) => {
+			if (!tile.contains(event.relatedTarget as Node | null)) tile.classList.remove("dropBefore", "dropAfter");
+		});
+		tile.addEventListener("drop", (event: DragEvent) => {
+			const side: { moved: FolderItem, after: boolean } | null = sideOf(event);
+			tile.classList.remove("dropBefore", "dropAfter");
+			if (side == null) return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			this._dragged = null;
+			this._error = "";
+			const items: FolderItem[] = this._folderItemsIn(this._location).filter((other: FolderItem) => other != side.moved);
+			items.splice(items.indexOf(item) + (side.after ? 1 : 0), 0, side.moved);
+			this._save(this._renumberFolders(items));
+		});
+	}
+
+	/** Gives the folders in a list consecutive orders, returning the changes to save. */
+	private _renumberFolders(items: FolderItem[]): Record<string, unknown> {
+		const updates: Record<string, unknown> = {};
+		items.forEach((item: FolderItem, order: number) => {
+			if (item.order == order) return;
+			item.order = order;
+			// Each member orders shared folders among their own folders.
+			updates[("role" in item ? this._personalPath + "shared/" : placePath(this._user!, item.place) + "folders/") + item.id + "/order"] = order;
+		});
+		return updates;
 	}
 
 	private _countItems(location: HubLocation): string {
@@ -667,10 +731,13 @@ export class HubPrompt implements Prompt {
 			switch (dragged.kind) {
 				case "project": this._moveProject(dragged.project, target); break;
 				case "folder": this._moveFolder(dragged.folder, target); break;
-				case "shared":
+				case "shared": {
+					const path: string = this._personalPath + "shared/" + dragged.shared.id + "/";
+					dragged.shared.order = this._folderItemsIn(target).length;
 					dragged.shared.parent = target.folder;
-					this._save({ [this._personalPath + "shared/" + dragged.shared.id + "/parent"]: target.folder });
+					this._save({ [path + "parent"]: target.folder, [path + "order"]: dragged.shared.order });
 					break;
+				}
 			}
 		});
 	}
@@ -849,11 +916,14 @@ export class HubPrompt implements Prompt {
 		this._save({ [path + "template"]: false, [path + "folder"]: target.folder, [path + "order"]: order });
 	}
 
-	/** Moves a folder into another one, with everything in it. */
+	/** Moves a folder into another one, with everything in it, after the folders already there. */
 	private _moveFolder(folder: FolderInfo, target: HubLocation): void {
+		const order: number = this._folderItemsIn(target).length;
 		if (folder.place == target.place) {
 			folder.parent = target.folder;
-			this._save({ [placePath(this._user!, folder.place) + "folders/" + folder.id + "/parent"]: target.folder });
+			folder.order = order;
+			const path: string = placePath(this._user!, folder.place) + "folders/" + folder.id + "/";
+			this._save({ [path + "parent"]: target.folder, [path + "order"]: order });
 			return;
 		}
 		const data: HubData = this._data!;
@@ -861,7 +931,7 @@ export class HubPrompt implements Prompt {
 		const projects: ProjectInfo[] = data.projects.filter((project: ProjectInfo) => project.place == folder.place && !project.template && this._isWithin(folder.place, this._existingFolder(folder.place, project.folder), folder.id));
 		this._relocate(
 			projects.map((project: ProjectInfo): [ProjectInfo, ProjectInfo] => [project, { ...project, place: target.place }]),
-			folders.map((other: FolderInfo): [FolderInfo, FolderInfo] => [other, { ...other, place: target.place, parent: other == folder ? target.folder : other.parent }]),
+			folders.map((other: FolderInfo): [FolderInfo, FolderInfo] => [other, other == folder ? { ...other, place: target.place, parent: target.folder, order } : { ...other, place: target.place }]),
 		);
 	}
 
@@ -883,7 +953,7 @@ export class HubPrompt implements Prompt {
 			projects.forEach(([from, to]: [ProjectInfo, ProjectInfo], index: number) => Object.assign(updates, removeProject(user, from), storeProject(user, to, songs[index])));
 			for (const [from, to] of folders) {
 				updates[placePath(user, from.place) + "folders/" + from.id] = null;
-				updates[placePath(user, to.place) + "folders/" + to.id] = { name: to.name, parent: to.parent };
+				updates[placePath(user, to.place) + "folders/" + to.id] = { name: to.name, parent: to.parent, order: to.order };
 			}
 			// Only the account's own projects can be pinned.
 			if (projects.some(([from]: [ProjectInfo, ProjectInfo]) => from.place == "" && from.id == data.pinned)) {
@@ -1144,11 +1214,11 @@ export class HubPrompt implements Prompt {
 
 	private _createFolder = (): void => {
 		const { place, folder: parent } = this._location;
-		const folder: FolderInfo = { id: newId(), place, name: "New folder", parent };
+		const folder: FolderInfo = { id: newId(), place, name: "New folder", parent, order: this._folderItemsIn(this._location).length };
 		this._data!.folders.push(folder);
 		this._search.value = "";
 		this._error = "";
-		this._save({ [placePath(this._user!, place) + "folders/" + folder.id]: { name: folder.name, parent } });
+		this._save({ [placePath(this._user!, place) + "folders/" + folder.id]: { name: folder.name, parent, order: folder.order } });
 		this._renameFolder(folder);
 	}
 
@@ -1184,7 +1254,7 @@ export class HubPrompt implements Prompt {
 		const user: AccountUser = this._user!;
 		const id: string = newId();
 		const shared: SharedFolderInfo = {
-			id, place: sharedPlace(id), name: "New shared folder", parent: this._location.folder, role: "owner",
+			id, place: sharedPlace(id), name: "New shared folder", parent: this._location.folder, order: this._folderItemsIn(this._location).length, role: "owner",
 			members: [{ uid: user.uid, ...describeMember(user, "owner") }],
 			link: newId(), linkRole: "editor", invited: [],
 		};
@@ -1196,7 +1266,7 @@ export class HubPrompt implements Prompt {
 			["shared/" + id + "/members/" + user.uid]: describeMember(user, "owner"),
 			["shared/" + id + "/link"]: shared.link,
 			["links/" + shared.link]: { folder: id, role: shared.linkRole },
-			[this._personalPath + "shared/" + id]: { parent: shared.parent },
+			[this._personalPath + "shared/" + id]: { parent: shared.parent, order: shared.order },
 		});
 		this._renameShared(shared);
 	}

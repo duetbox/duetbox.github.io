@@ -52,6 +52,8 @@ export interface FolderInfo {
 	name: string;
 	/** The folder it's in, in the same place, or "" for the top level. */
 	parent: string;
+	/** Its position among the folders next to it. */
+	order: number;
 }
 
 export type Role = "owner" | "editor" | "viewer";
@@ -77,6 +79,8 @@ export interface SharedFolderInfo {
 	name: string;
 	/** The account's own folder that shows it, or "" for the top level. Each member chooses their own. */
 	parent: string;
+	/** Its position among the folders next to it, also chosen by each member. */
+	order: number;
 	role: Role;
 	members: MemberInfo[];
 	/** The code of the invite link. Only the owner sees it and the fields below. */
@@ -144,10 +148,10 @@ export function newId(): string {
 type StoredProject = Omit<ProjectInfo, "id" | "place">;
 /** Projects saved before thumbnails showed patterns don't have one until they're saved again. */
 type LoadedProject = Omit<StoredProject, "thumbnailSource" | "thumbnail"> & Partial<Pick<StoredProject, "thumbnailSource" | "thumbnail">>;
-/** Folders made before folders could be nested have no parent. */
-type StoredFolder = Omit<FolderInfo, "id" | "place" | "parent"> & Partial<Pick<FolderInfo, "parent">>;
+/** Folders made before folders could be nested have no parent, and ones made before they could be reordered have no order. */
+type StoredFolder = Omit<FolderInfo, "id" | "place" | "parent" | "order"> & Partial<Pick<FolderInfo, "parent" | "order">>;
 /** A shared folder in an account's own part. `code` is the invite link it was joined with, which the database rules check. */
-type StoredSharedReference = { parent: string, code?: string };
+type StoredSharedReference = { parent: string, order?: number, code?: string };
 type StoredMember = Omit<MemberInfo, "uid">;
 type StoredInvite = Omit<InviteInfo, "folder">;
 
@@ -223,7 +227,7 @@ function readProjects(place: string, data: unknown): ProjectInfo[] {
 
 function readFolders(place: string, data: unknown): FolderInfo[] {
 	const stored: Record<string, StoredFolder> = (data ?? {}) as Record<string, StoredFolder>;
-	return Object.keys(stored).map((id: string) => ({ id, place, name: stored[id].name, parent: stored[id].parent ?? "" }));
+	return Object.keys(stored).map((id: string) => ({ id, place, name: stored[id].name, parent: stored[id].parent ?? "", order: stored[id].order ?? 0 }));
 }
 
 export async function loadHub(user: AccountUser): Promise<HubData> {
@@ -237,7 +241,7 @@ export async function loadHub(user: AccountUser): Promise<HubData> {
 	]);
 	const data: HubData = { projects: readProjects("", projectData), folders: readFolders("", folderData), shared: [], invites: [], pinned: typeof pinned == "string" ? pinned : null };
 	const references: Record<string, StoredSharedReference> = (referenceData ?? {}) as Record<string, StoredSharedReference>;
-	await Promise.all(Object.keys(references).map((id: string) => loadSharedFolder(user, id, references[id].parent, data)));
+	await Promise.all(Object.keys(references).map((id: string) => loadSharedFolder(user, id, references[id], data)));
 	const invites: Record<string, StoredInvite> = (inviteData ?? {}) as Record<string, StoredInvite>;
 	for (const folder of Object.keys(invites)) {
 		// E.g. invited by email, but joined with the link.
@@ -248,7 +252,7 @@ export async function loadHub(user: AccountUser): Promise<HubData> {
 }
 
 /** Adds a shared folder and what's in it to `data`, or forgets the folder if the account was removed from it or it was deleted. */
-async function loadSharedFolder(user: AccountUser, id: string, parent: string, data: HubData): Promise<void> {
+async function loadSharedFolder(user: AccountUser, id: string, reference: StoredSharedReference, data: HubData): Promise<void> {
 	const place: string = sharedPlace(id);
 	let loaded: unknown[];
 	try {
@@ -266,7 +270,7 @@ async function loadSharedFolder(user: AccountUser, id: string, parent: string, d
 	const [name, memberData, projectData, folderData] = loaded;
 	const members: Record<string, StoredMember> = memberData as Record<string, StoredMember>;
 	const folder: SharedFolderInfo = {
-		id, place, name: String(name), parent,
+		id, place, name: String(name), parent: reference.parent, order: reference.order ?? 0,
 		role: members[user.uid].role,
 		members: Object.keys(members).map((uid: string) => ({ uid, ...members[uid] })),
 		link: "", linkRole: "viewer", invited: [],
