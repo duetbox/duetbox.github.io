@@ -14,6 +14,7 @@ import { setDefaultInstruments } from "./changes";
 import { AccountUser, getSignedInUser, prepareSignIn, signIn, signOut, wasSignedIn } from "./Account";
 import { FolderInfo, HubData, ProjectInfo, ThumbnailSource, copyProject, createProject, defaultThumbnailSource, describeThumbnail, loadHub, loadProjectSong, newId, renameProject, updateHub } from "./Projects";
 import { ProjectSession } from "./ProjectSession";
+import { save } from "./ExportPrompt";
 
 const { button, div, img, input, option, p, select, span } = HTML;
 
@@ -91,6 +92,7 @@ export class HubPrompt implements Prompt {
 		span("Editor"),
 	);
 	private readonly _search: HTMLInputElement = input({ type: "search", class: "hubSearch", placeholder: "Search your songs", hidden: true });
+	private readonly _fileInput: HTMLInputElement = input({ type: "file", accept: ".json,application/json", multiple: true, hidden: true });
 	private readonly _account: HTMLDivElement = div({ class: "hubAccount" });
 	private readonly _body: HTMLDivElement = div({ class: "hubBody" });
 	public readonly container: HTMLDivElement = div({ class: "hubPage noSelection" },
@@ -111,7 +113,11 @@ export class HubPrompt implements Prompt {
 		this._backButton.addEventListener("click", this._close);
 		this._search.addEventListener("input", this._render);
 		this._search.addEventListener("keydown", this._whenSearchKeyPressed);
+		this._fileInput.addEventListener("change", this._whenFilesChosen);
 		this.container.addEventListener("click", this._closeAccountMenu);
+		this.container.addEventListener("dragover", this._whenFilesDraggedOver);
+		this.container.addEventListener("dragleave", this._whenFilesDragLeft);
+		this.container.addEventListener("drop", this._whenFilesDropped);
 		this._start();
 	}
 
@@ -120,7 +126,11 @@ export class HubPrompt implements Prompt {
 		this._backButton.removeEventListener("click", this._close);
 		this._search.removeEventListener("input", this._render);
 		this._search.removeEventListener("keydown", this._whenSearchKeyPressed);
+		this._fileInput.removeEventListener("change", this._whenFilesChosen);
 		this.container.removeEventListener("click", this._closeAccountMenu);
+		this.container.removeEventListener("dragover", this._whenFilesDraggedOver);
+		this.container.removeEventListener("dragleave", this._whenFilesDragLeft);
+		this.container.removeEventListener("drop", this._whenFilesDropped);
 	}
 
 	private _close = (): void => {
@@ -378,6 +388,11 @@ export class HubPrompt implements Prompt {
 		const name: string = searching ? "Search results" : folder != undefined ? folder.name : "Projects";
 		const heading: HTMLSpanElement = span({ class: "hubSectionName" }, name);
 		const toolbar: HTMLDivElement = div({ class: "hubToolbar" }, heading);
+		if (!searching) {
+			const importButton: HTMLButtonElement = button({ class: "hubSmallButton", title: "Or drop .json files anywhere on the hub" }, "Import .json");
+			importButton.addEventListener("click", () => this._fileInput.click());
+			toolbar.append(importButton, this._fileInput);
+		}
 		if (folder != undefined) {
 			const renameButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Rename");
 			const deleteButton: HTMLButtonElement = button({ class: "hubSmallButton" }, "Delete folder");
@@ -473,6 +488,7 @@ export class HubPrompt implements Prompt {
 			option({ value: "copy" }, "Make a copy"),
 			option({ value: "pin" }, this._data!.pinned == project.id ? "Unpin" : "Pin (open on visit)"),
 			option({ value: "template" }, project.template ? "Turn into project" : "Turn into template"),
+			option({ value: "download" }, "Download .json"),
 			option({ value: "delete" }, "Delete"),
 		);
 		menu.addEventListener("click", (event: Event) => event.stopPropagation());
@@ -487,6 +503,7 @@ export class HubPrompt implements Prompt {
 				case "copy": this._copyProject(project); break;
 				case "pin": this._togglePin(project); break;
 				case "template": this._moveToSection(project, project.template ? looseSection : templatesSection); break;
+				case "download": this._downloadProject(project); break;
 				case "delete": this._deleteProject(project); break;
 			}
 		});
@@ -635,6 +652,71 @@ export class HubPrompt implements Prompt {
 		if (this._session.projectId == project.id) this._session.close();
 		data.projects = data.projects.filter((other: ProjectInfo) => other != project);
 		this._save(updates);
+	}
+
+	/** Saves a project's song as a .json file, like File > Export does. */
+	private async _downloadProject(project: ProjectInfo): Promise<void> {
+		try {
+			// The open project's latest edits are in the editor, maybe not saved yet.
+			const song: Song = this._session.active && this._session.projectId == project.id ? this._doc.song : new Song(await this._loadSong(project));
+			save(new Blob([JSON.stringify(song.toJsonObject(), null, "\t")], { type: "application/json" }), project.title + ".json");
+		} catch (error) {
+			this._fail(error);
+		}
+	}
+
+	private _whenFilesChosen = (): void => {
+		const files: File[] = Array.from(this._fileInput.files!);
+		// Choosing the same file again should import it again.
+		this._fileInput.value = "";
+		this._importFiles(files);
+	}
+
+	private _whenFilesDraggedOver = (event: DragEvent): void => {
+		if (!event.dataTransfer!.types.includes("Files")) return;
+		// Otherwise the browser leaves the page to show the file.
+		event.preventDefault();
+		event.dataTransfer!.dropEffect = this._data == null ? "none" : "copy";
+		this.container.classList.toggle("fileDrop", this._data != null);
+	}
+
+	private _whenFilesDragLeft = (event: DragEvent): void => {
+		if (!this.container.contains(event.relatedTarget as Node | null)) this.container.classList.remove("fileDrop");
+	}
+
+	private _whenFilesDropped = (event: DragEvent): void => {
+		if (!event.dataTransfer!.types.includes("Files")) return;
+		event.preventDefault();
+		this.container.classList.remove("fileDrop");
+		this._importFiles(Array.from(event.dataTransfer!.files));
+	}
+
+	/** Makes a project from each .json song, like File > Import does, first in the section being shown. */
+	private async _importFiles(files: File[]): Promise<void> {
+		if (this._data == null || files.length == 0) return;
+		const user: AccountUser = this._user!;
+		const folder: string = this._section;
+		const projects: ProjectInfo[] = this._projectsIn(folder);
+		const firstOrder: number = (projects.length == 0 ? 0 : projects[0].order) - files.length;
+		const failures: string[] = [];
+		this._error = "";
+		this._showMessage("Importing…");
+		await Promise.all(files.map(async (file: File, index: number) => {
+			try {
+				if (!file.name.toLowerCase().endsWith(".json")) throw new Error("it isn't a .json file");
+				const json: unknown = JSON.parse(await file.text());
+				if (typeof json != "object" || json == null) throw new Error("it isn't a song");
+				const song: Song = new Song();
+				song.fromJsonObject(json);
+				const project: ProjectInfo = await createProject(user, song.toBase64String(), folder, firstOrder + index, false, defaultThumbnailSource);
+				this._data!.projects.push(project);
+			} catch (error) {
+				failures.push(file.name + " (" + describeError(error) + ")");
+			}
+		}));
+		if (this._closed) return;
+		if (failures.length > 0) this._error = "Couldn't import " + failures.join(", ") + ".";
+		this._render();
 	}
 
 	/** `choice` is "blank", "current" (the song in the editor), or a template's id. */

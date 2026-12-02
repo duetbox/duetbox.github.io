@@ -1489,6 +1489,9 @@ html {
 	color: ${ColorConfig.primaryText};
 	text-align: left;
 }
+.beepboxEditor .hubPage.fileDrop {
+	box-shadow: inset 0 0 0 4px ${ColorConfig.hoverPreview};
+}
 .beepboxEditor .hubTopBar {
 	flex-shrink: 0;
 	display: flex;
@@ -1831,6 +1834,8 @@ html {
 }
 .beepboxEditor .hubCardMenu select {
 	width: 100%;
+	/* Editor menus are padded for their label, but this one only shows the arrow. */
+	padding: 0;
 	color: transparent;
 }
 .beepboxEditor .hubCardMenu select option {

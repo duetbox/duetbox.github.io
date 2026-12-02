@@ -16,7 +16,7 @@ function lerp(low: number, high: number, t: number): number {
     return low + t * (high - low);
 }
 
-function save(blob: Blob, name: string): void {
+export function save(blob: Blob, name: string): void {
     if ((<any>navigator).msSaveOrOpenBlob) {
         (<any>navigator).msSaveOrOpenBlob(blob, name);
         return;
