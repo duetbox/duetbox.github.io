@@ -250,6 +250,9 @@ export class TrackEditor {
 		
 	private _whenMousePressed = (event: MouseEvent): void => {
 		event.preventDefault();
+		// DuetBox: right-clicking picks the hub thumbnail (see _whenContextMenu). Releasing the button over the
+		// selected bar would otherwise change its pattern first, so the thumbnail showed the wrong one.
+		if (event.button == 2) return;
 		this._mousePressed = true;
 		this._updateMousePos(event);
 		this._mouseStartBar = this._mouseBar;

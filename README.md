@@ -52,7 +52,7 @@ The **Song Hub** button next to it opens the hub, a full page listing all your s
 - **Projects** are saved automatically about 2 seconds after you stop editing; next to the Song Hub button it shows *Saving…*, *Saved*, or *Not saved*.
   Loading a different song (a file, a link, a duet room) stops saving until you open a project again.
 - The "Start a new song" strip at the top of the hub starts a new project from a blank song, the song in the editor, or one of your **templates**, which live in that strip. Its **⋯** menu edits, renames, or deletes a template. The search box finds projects and templates by name.
-- Each card's thumbnail shows pattern 1 of the first channel. To show a different pattern, right-click it in the track editor while the project is open.
+- Each card's thumbnail shows pattern 1 of the first channel. To show a different pattern, right-click it in the track editor while the project is open, and confirm.
 - The **⋯** menu on a card renames, copies, deletes, pins, downloads as a `.json` file, or turns a project into a template (or back). The profile picture in the hub's corner signs out.
 - **Import .json** (or dropping `.json` song files anywhere on the hub) makes a project from each file in the folder being shown. These are the same files as *File > Export* and *File > Import*.
 - **Folders** in the sidebar can be created, renamed, deleted (their projects move back to Projects), and reordered by dragging.

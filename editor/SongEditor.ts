@@ -2137,11 +2137,16 @@ export class SongEditor {
     }
 
     /**
-     * Makes a pattern the thumbnail of the open hub project, returning whether there is one.
+     * Makes a pattern the thumbnail of the open hub project after asking, returning whether there is one.
      * `pattern` counts from 1, like the track editor shows.
      */
     public setHubThumbnail(channel: number, pattern: number): boolean {
         if (!this._projects.active) return false;
+        const current: ThumbnailSource = this._projects.thumbnailSource;
+        if (current.channel == channel && current.pattern == pattern) return true;
+        const name: string = this._doc.song.channels[channel].name;
+        const channelLabel: string = name == "" ? "channel " + (channel + 1) : "\"" + name + "\"";
+        if (!window.confirm("Show pattern " + pattern + " of " + channelLabel + " on this project's card in the Song Hub?")) return true;
         this._projects.setThumbnailSource({ channel, pattern }).catch((error: unknown) => console.error(error));
         return true;
     }
