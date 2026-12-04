@@ -13,7 +13,7 @@ import { SongDocument } from "./SongDocument";
 import { Prompt } from "./Prompt";
 import { setDefaultInstruments } from "./changes";
 import { AccountUser, getSignedInUser, prepareSignIn, signIn, signOut, wasSignedIn } from "./Account";
-import { FolderInfo, HubData, InvitedInfo, InviteInfo, MemberInfo, ProjectInfo, Role, SharedFolderInfo, SharedLink, ThumbnailSource, createProject, defaultThumbnailSource, describeMember, describeThumbnail, emailKey, findSharedLink, loadHub, loadProjectSong, makeJoinLink, newId, placePath, removeProject, renameProject, sharedPlace, storeProject, updateHub } from "./Projects";
+import { FolderInfo, HubData, InvitedInfo, InviteInfo, MemberInfo, ProjectInfo, Role, SharedFolderInfo, SharedLink, ThumbnailSource, createProject, defaultThumbnailSource, describeMember, describeThumbnail, emailKey, findSharedLink, loadHub, loadProjectSong, loadVersionSong, makeJoinLink, newId, placePath, removeProject, renameProject, sharedPlace, storeProject, updateHub } from "./Projects";
 import { ProjectSession } from "./ProjectSession";
 import { save } from "./ExportPrompt";
 
@@ -949,8 +949,13 @@ export class HubPrompt implements Prompt {
 			// The editor's song is the latest, but finish saving it so a save doesn't land where the project was.
 			if (open != undefined) await this._session.flush();
 			songs = await Promise.all(projects.map(([from]: [ProjectInfo, ProjectInfo]) => this._latestSong(from)));
+			const versionSongs: Record<string, string>[] = await Promise.all(projects.map(async ([from]: [ProjectInfo, ProjectInfo]) => {
+				const loaded: Record<string, string> = {};
+				await Promise.all(Object.keys(from.versions).map(async (versionId: string) => { loaded[versionId] = await loadVersionSong(user, from.place, from.id, versionId); }));
+				return loaded;
+			}));
 			const updates: Record<string, unknown> = {};
-			projects.forEach(([from, to]: [ProjectInfo, ProjectInfo], index: number) => Object.assign(updates, removeProject(user, from), storeProject(user, to, songs[index])));
+			projects.forEach(([from, to]: [ProjectInfo, ProjectInfo], index: number) => Object.assign(updates, removeProject(user, from), storeProject(user, to, songs[index], versionSongs[index])));
 			for (const [from, to] of folders) {
 				updates[placePath(user, from.place) + "folders/" + from.id] = null;
 				updates[placePath(user, to.place) + "folders/" + to.id] = { name: to.name, parent: to.parent, order: to.order };

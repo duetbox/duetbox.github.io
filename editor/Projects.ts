@@ -4,6 +4,7 @@
 // Each signed-in user has their own part, which only they can read or write:
 //   users/<uid>/projects/<id>  what the hub shows: title, folder, order, thumbnail, ...
 //   users/<uid>/songs/<id>     the song itself, only downloaded when the project is opened
+//   users/<uid>/songs/<id>-<v> the song as it was when version <v> of the project was saved
 //   users/<uid>/folders/<id>   name, and the folder it's in ("" for the top level)
 //   users/<uid>/shared/<id>    a shared folder they're in, and which of their folders shows it
 //   users/<uid>/pinned         the project to open instead of the hub
@@ -37,6 +38,14 @@ export interface ProjectInfo {
 	thumbnailSource: ThumbnailSource;
 	/** A drawing of that pattern, see describeThumbnail. */
 	thumbnail: string;
+	/** Saved versions of the song, by id; their songs are stored next to the project's, see versionSongKey. */
+	versions: Record<string, ProjectVersion>;
+}
+
+export interface ProjectVersion {
+	/** The song's title when the version was saved. */
+	readonly title: string;
+	readonly created: number;
 }
 
 export interface ThumbnailSource {
@@ -146,8 +155,8 @@ export function newId(): string {
 
 /** How projects and folders are stored; the database rules only accept these shapes. */
 type StoredProject = Omit<ProjectInfo, "id" | "place">;
-/** Projects saved before thumbnails showed patterns don't have one until they're saved again. */
-type LoadedProject = Omit<StoredProject, "thumbnailSource" | "thumbnail"> & Partial<Pick<StoredProject, "thumbnailSource" | "thumbnail">>;
+/** Projects saved before thumbnails showed patterns don't have one until they're saved again; projects without versions have none stored. */
+type LoadedProject = Omit<StoredProject, "thumbnailSource" | "thumbnail" | "versions"> & Partial<Pick<StoredProject, "thumbnailSource" | "thumbnail" | "versions">>;
 /** Folders made before folders could be nested have no parent, and ones made before they could be reordered have no order. */
 type StoredFolder = Omit<FolderInfo, "id" | "place" | "parent" | "order"> & Partial<Pick<FolderInfo, "parent" | "order">>;
 /** A shared folder in an account's own part. `code` is the invite link it was joined with, which the database rules check. */
@@ -220,8 +229,8 @@ function readProjects(place: string, data: unknown): ProjectInfo[] {
 	// Missing nodes come back as null.
 	const stored: Record<string, LoadedProject> = (data ?? {}) as Record<string, LoadedProject>;
 	return Object.keys(stored).map((id: string) => {
-		const { title, folder, order, created, updated, template, thumbnailSource, thumbnail } = stored[id];
-		return { id, place, title, folder, order, created, updated, template, thumbnailSource: thumbnailSource ?? defaultThumbnailSource, thumbnail: thumbnail ?? "" };
+		const { title, folder, order, created, updated, template, thumbnailSource, thumbnail, versions } = stored[id];
+		return { id, place, title, folder, order, created, updated, template, thumbnailSource: thumbnailSource ?? defaultThumbnailSource, thumbnail: thumbnail ?? "", versions: versions ?? {} };
 	});
 }
 
@@ -311,41 +320,55 @@ export async function loadProjectSong(user: AccountUser, place: string, id: stri
 	return song;
 }
 
-/** The changes that store a project and its song, e.g. to move it to another place along with removeProject. */
-export function storeProject(user: AccountUser, project: ProjectInfo, song: string): Record<string, unknown> {
+function versionSongKey(id: string, versionId: string): string {
+	return id + "-" + versionId;
+}
+
+/** The changes that store a project, its song and its versions' songs, e.g. to move it to another place along with removeProject. */
+export function storeProject(user: AccountUser, project: ProjectInfo, song: string, versionSongs: Record<string, string>): Record<string, unknown> {
 	const { id, place, ...fields } = project;
 	const path: string = placePath(user, place);
 	const stored: StoredProject = fields;
-	return { [path + "projects/" + id]: stored, [path + "songs/" + id]: song };
+	const updates: Record<string, unknown> = { [path + "projects/" + id]: stored, [path + "songs/" + id]: song };
+	for (const versionId of Object.keys(project.versions)) updates[path + "songs/" + versionSongKey(id, versionId)] = versionSongs[versionId];
+	return updates;
 }
 
-/** The changes that delete a project and its song. */
+/** The changes that delete a project, its song and its versions. */
 export function removeProject(user: AccountUser, project: ProjectInfo): Record<string, unknown> {
 	const path: string = placePath(user, project.place);
-	return { [path + "projects/" + project.id]: null, [path + "songs/" + project.id]: null };
+	const updates: Record<string, unknown> = { [path + "projects/" + project.id]: null, [path + "songs/" + project.id]: null };
+	for (const versionId of Object.keys(project.versions)) updates[path + "songs/" + versionSongKey(project.id, versionId)] = null;
+	return updates;
 }
 
 /** Saves a new project, using the title inside the song. */
 export async function createProject(user: AccountUser, place: string, song: string, folder: string, order: number, template: boolean, thumbnailSource: ThumbnailSource): Promise<ProjectInfo> {
 	const parsed: Song = new Song(song);
 	const now: number = Date.now();
-	const project: ProjectInfo = { id: newId(), place, title: parsed.title, folder, order, created: now, updated: now, template, thumbnailSource, thumbnail: describeThumbnail(parsed, thumbnailSource) };
-	await updateHub(user, storeProject(user, project, song));
+	const project: ProjectInfo = { id: newId(), place, title: parsed.title, folder, order, created: now, updated: now, template, thumbnailSource, thumbnail: describeThumbnail(parsed, thumbnailSource), versions: {} };
+	await updateHub(user, storeProject(user, project, song, {}));
 	return project;
 }
 
-/**
- * Saves a copy of a project's current song as a new project in the same folder, next to it.
- * The copy's title gets the date and time, so versions can be told apart.
- */
-export async function saveProjectVersion(user: AccountUser, place: string, id: string, song: Song, thumbnailSource: ThumbnailSource): Promise<void> {
-	const stored: unknown = await request(user, placePath(user, place) + "projects/" + id, "GET");
-	if (stored == null) throw new Error("This project doesn't exist anymore.");
-	const { folder, order } = stored as LoadedProject;
-	const copy: Song = new Song(song.toBase64String());
-	copy.title = song.title + " (" + new Date().toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) + ")";
-	// Projects with the same order show newest first, so the version comes just before the project.
-	await createProject(user, place, copy.toBase64String(), folder, order, false, thumbnailSource);
+export async function loadProjectVersions(user: AccountUser, place: string, id: string): Promise<Record<string, ProjectVersion>> {
+	// Missing nodes come back as null.
+	return (await request(user, placePath(user, place) + "projects/" + id + "/versions", "GET") ?? {}) as Record<string, ProjectVersion>;
+}
+
+export async function loadVersionSong(user: AccountUser, place: string, id: string, versionId: string): Promise<string> {
+	const song: unknown = await request(user, placePath(user, place) + "songs/" + versionSongKey(id, versionId), "GET");
+	if (typeof song != "string") throw new Error("This version doesn't exist anymore.");
+	return song;
+}
+
+/** Saves the song as a new version of the project, and returns the version's id. */
+export async function saveProjectVersion(user: AccountUser, place: string, id: string, song: string, title: string): Promise<[string, ProjectVersion]> {
+	const path: string = placePath(user, place);
+	const versionId: string = newId();
+	const version: ProjectVersion = { title, created: Date.now() };
+	await updateHub(user, { [path + "songs/" + versionSongKey(id, versionId)]: song, [path + "projects/" + id + "/versions/" + versionId]: version });
+	return [versionId, version];
 }
 
 /** Saves a project's song, along with what the hub shows about it. `parsed` is the same song. */

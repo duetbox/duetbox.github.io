@@ -51,7 +51,7 @@ The **Song Hub** button next to it opens the hub, a full page listing all your s
 
 - **Projects** are saved automatically about 2 seconds after you stop editing; next to the Song Hub button it shows *Saving…*, *Saved*, or *Not saved*.
   Loading a different song (a file, a link, a duet room) stops saving until you open a project again.
-  **Save version** (next to the status) saves a copy of the song as it is now as a new project in the same folder, named with the date and time; you keep editing the original.
+  The **Versions** menu (next to the status) saves the song as it is now as a version of the project, listed in that menu by date and time. Picking a version puts it back in the project (undo brings back what it replaced). Versions move and get deleted along with their project; copies of a project start without any.
 - The "Start a new song" strip at the top of the hub starts a new project from a blank song, the song in the editor, or one of your **templates**, which live in that strip. Its **⋯** menu edits, renames, or deletes a template. The search box finds projects and templates by name.
 - Each card's thumbnail shows pattern 1 of the first channel. To show a different pattern, right-click it in the track editor while the project is open, and confirm.
 - The **⋯** menu on a card renames, copies, deletes, pins, downloads as a `.json` file, or turns a project into a template (or back). The profile picture in the hub's corner signs out.

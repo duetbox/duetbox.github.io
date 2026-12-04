@@ -58,7 +58,7 @@ import { SongLinkPrompt } from "./SongLinkPrompt";
 import { HubPrompt, drawAccountPicture } from "./HubPrompt";
 import { ProjectSession } from "./ProjectSession";
 import { AccountUser, getSignedInUser, prepareSignIn, signIn } from "./Account";
-import { ThumbnailSource, getPinnedProjectId, loadProjectSong, loadThumbnailSource, saveProjectVersion } from "./Projects";
+import { ProjectVersion, ThumbnailSource, getPinnedProjectId, loadProjectSong, loadProjectVersions, loadThumbnailSource, loadVersionSong, saveProjectVersion } from "./Projects";
 import { DuetController, DuetSession, loadDuetName } from "./DuetSession";
 import { makeProjectInviteCode } from "./DuetNetwork";
 import { DuetPrompt, duetStatusColor, duetStatusText } from "./DuetPrompt";
@@ -1278,7 +1278,14 @@ export class SongEditor {
     private readonly _duetButton: HTMLButtonElement = button({ class: "duetButton", title: "Edit this song with friends in real time" }, this._duetStatusDot, this._duetButtonLabel);
     private readonly _projects: ProjectSession = new ProjectSession(this._doc);
     private readonly _hubStatus: HTMLSpanElement = span({ class: "hubSaveStatus" });
-    private readonly _versionButton: HTMLButtonElement = button({ class: "hubVersionButton", title: "Save a copy of the song as it is now as a new project, next to this one" }, "Save version");
+    private readonly _versionSelect: HTMLSelectElement = select({ class: "hubVersionSelect", title: "Save the song as it is now as a version of this project, or go back to a saved version" });
+    /** The saved versions of the open project, see _versionsOf. */
+    private _versions: Record<string, ProjectVersion> = {};
+    /** The project ("<place> <id>") that _versions belong to, or null when no editable project is open. */
+    private _versionsOf: string | null = null;
+    /** Shown in the version menu instead of "Versions" while saving or loading one. */
+    private _versionStatus: string = "";
+    private _versionStatusTimer: number | null = null;
     private readonly _hubButton: HTMLButtonElement = button({ class: "hubNavButton", title: "Your projects and templates" },
         SVG.svg({ width: "14", height: "14", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "3", "stroke-linecap": "round", "stroke-linejoin": "round" },
             SVG.path({ d: "M15 18l-6-6 6-6" }),
@@ -1367,7 +1374,7 @@ export class SongEditor {
         this._modulatorGroup);
     public readonly _settingsArea: HTMLDivElement = div({ class: "settings-area noSelection" },
         div({ class: "version-area" },
-            div({ class: "hubNavRow" }, this._hubButton, this._hubStatus, this._versionButton, this._accountButton),
+            div({ class: "hubNavRow" }, this._hubButton, this._hubStatus, this._versionSelect, this._accountButton),
             div({ class: "songTitleRow", style: `margin: 3px 0; color: ${ColorConfig.secondaryText};` },
                 this._songTitleInputBox.input,
                 this._songLinkButton,
@@ -1611,7 +1618,9 @@ export class SongEditor {
         this._accountButton.addEventListener("pointerenter", this._prepareSignIn);
         this._accountButton.addEventListener("focus", this._prepareSignIn);
         this._accountButton.addEventListener("click", this._whenAccountButtonClicked);
-        this._versionButton.addEventListener("click", this._saveVersion);
+        this._versionSelect.addEventListener("change", this._whenVersionSelected);
+        // Other members of a shared folder may have saved versions since.
+        this._versionSelect.addEventListener("focus", this._loadVersions);
         this._projects.onChange = this._whenProjectChanged;
         this._renderHubButton();
         this._duet.listen(this._renderDuetButton);
@@ -2111,26 +2120,97 @@ export class SongEditor {
         });
     }
 
-    private _saveVersion = async (): Promise<void> => {
+    private _loadVersions = async (): Promise<void> => {
         const projects: ProjectSession = this._projects;
-        if (!projects.active || projects.readOnly) return;
-        this._versionButton.disabled = true;
-        this._versionButton.textContent = "Saving…";
+        const versionsOf: string | null = this._versionsOf;
+        if (versionsOf == null) return;
         try {
-            await saveProjectVersion(projects.user!, projects.place, projects.projectId!, this._doc.song, projects.thumbnailSource);
-            this._versionButton.textContent = "Version saved";
+            const versions: Record<string, ProjectVersion> = await loadProjectVersions(projects.user!, projects.place, projects.projectId!);
+            // Rebuilding the menu while it's open would close it.
+            if (this._versionsOf != versionsOf || Object.keys(versions).join() == Object.keys(this._versions).join()) return;
+            this._versions = versions;
+            this._renderVersions();
         } catch (error) {
             console.error(error);
-            this._versionButton.textContent = "Not saved";
         }
-        window.setTimeout(() => {
-            this._versionButton.textContent = "Save version";
-            this._versionButton.disabled = false;
+    }
+
+    private _renderVersions(): void {
+        const ids: string[] = Object.keys(this._versions).sort((a: string, b: string) => this._versions[b].created - this._versions[a].created);
+        const options: HTMLElement[] = [
+            option({ value: "", selected: true, disabled: true, hidden: true }, this._versionStatus == "" ? "Versions" : this._versionStatus),
+            option({ value: "save" }, "Save new version"),
+        ];
+        if (ids.length > 0) {
+            options.push(optgroup({ label: "Go back to" }, ids.map((id: string) => {
+                const version: ProjectVersion = this._versions[id];
+                const date: string = new Date(version.created).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+                return option({ value: id }, version.title == this._doc.song.title ? date : date + " · " + version.title);
+            })));
+        }
+        this._versionSelect.replaceChildren(...options);
+    }
+
+    /** Shows what happened in the version menu for a moment. */
+    private _showVersionStatus(status: string, lasting: boolean): void {
+        if (this._versionStatusTimer != null) window.clearTimeout(this._versionStatusTimer);
+        this._versionStatusTimer = null;
+        this._versionStatus = status;
+        this._renderVersions();
+        if (lasting) return;
+        this._versionStatusTimer = window.setTimeout(() => {
+            this._versionStatusTimer = null;
+            this._versionStatus = "";
+            this._renderVersions();
         }, 2000);
     }
 
+    private _whenVersionSelected = async (): Promise<void> => {
+        const choice: string = this._versionSelect.value;
+        this._versionSelect.value = "";
+        const projects: ProjectSession = this._projects;
+        const versionsOf: string | null = this._versionsOf;
+        if (versionsOf == null || choice == "") return;
+        const user: AccountUser = projects.user!;
+        const place: string = projects.place;
+        const projectId: string = projects.projectId!;
+        if (choice == "save") {
+            this._showVersionStatus("Saving…", true);
+            try {
+                const [versionId, version] = await saveProjectVersion(user, place, projectId, this._doc.song.toBase64String(), this._doc.song.title);
+                if (this._versionsOf == versionsOf) this._versions[versionId] = version;
+                this._showVersionStatus("Version saved", false);
+            } catch (error) {
+                console.error(error);
+                this._showVersionStatus("Not saved", false);
+            }
+            return;
+        }
+        const created: string = new Date(this._versions[choice].created).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+        if (!window.confirm("Go back to the version from " + created + "? This replaces the song as it is now, which you can get back with undo.")) return;
+        this._showVersionStatus("Loading…", true);
+        try {
+            const song: string = await loadVersionSong(user, place, projectId, choice);
+            // Keeps the song's identity, so the project goes on saving (and the people in its duet get the version too).
+            if (this._versionsOf == versionsOf) this._doc.record(new ChangeSong(this._doc, song));
+            this._showVersionStatus("", false);
+        } catch (error) {
+            console.error(error);
+            this._showVersionStatus("Not loaded", false);
+        }
+    }
+
     private _renderHubButton = (): void => {
-        this._versionButton.style.display = this._projects.active && !this._projects.readOnly ? "" : "none";
+        const projects: ProjectSession = this._projects;
+        const editable: boolean = projects.active && !projects.readOnly;
+        this._versionSelect.style.display = editable ? "" : "none";
+        const versionsOf: string | null = editable ? projects.place + " " + projects.projectId : null;
+        if (versionsOf != this._versionsOf) {
+            this._versionsOf = versionsOf;
+            this._versions = {};
+            this._renderVersions();
+            this._loadVersions();
+        }
         let status: string = "";
         if (this._projects.active && this._projects.readOnly) {
             status = "View only";

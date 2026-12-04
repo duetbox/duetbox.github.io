@@ -1446,10 +1446,11 @@ html {
 .beepboxEditor .hubSaveStatus.failed {
 	color: ${ColorConfig.sampleFailed};
 }
-.beepboxEditor button.hubVersionButton {
+.beepboxEditor select.hubVersionSelect {
 	flex-shrink: 0;
+	width: auto;
+	max-width: 7em;
 	padding: 0 0.6em;
-	white-space: nowrap;
 	font-size: 0.8em;
 }
 .beepboxEditor button.accountButton {
