@@ -334,6 +334,20 @@ export async function createProject(user: AccountUser, place: string, song: stri
 	return project;
 }
 
+/**
+ * Saves a copy of a project's current song as a new project in the same folder, next to it.
+ * The copy's title gets the date and time, so versions can be told apart.
+ */
+export async function saveProjectVersion(user: AccountUser, place: string, id: string, song: Song, thumbnailSource: ThumbnailSource): Promise<void> {
+	const stored: unknown = await request(user, placePath(user, place) + "projects/" + id, "GET");
+	if (stored == null) throw new Error("This project doesn't exist anymore.");
+	const { folder, order } = stored as LoadedProject;
+	const copy: Song = new Song(song.toBase64String());
+	copy.title = song.title + " (" + new Date().toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) + ")";
+	// Projects with the same order show newest first, so the version comes just before the project.
+	await createProject(user, place, copy.toBase64String(), folder, order, false, thumbnailSource);
+}
+
 /** Saves a project's song, along with what the hub shows about it. `parsed` is the same song. */
 export async function saveProjectSong(user: AccountUser, place: string, id: string, song: string, parsed: Song, thumbnailSource: ThumbnailSource): Promise<void> {
 	const path: string = placePath(user, place);

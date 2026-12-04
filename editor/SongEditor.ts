@@ -58,8 +58,9 @@ import { SongLinkPrompt } from "./SongLinkPrompt";
 import { HubPrompt, drawAccountPicture } from "./HubPrompt";
 import { ProjectSession } from "./ProjectSession";
 import { AccountUser, getSignedInUser, prepareSignIn, signIn } from "./Account";
-import { ThumbnailSource, getPinnedProjectId, loadProjectSong, loadThumbnailSource } from "./Projects";
-import { DuetController, DuetSession } from "./DuetSession";
+import { ThumbnailSource, getPinnedProjectId, loadProjectSong, loadThumbnailSource, saveProjectVersion } from "./Projects";
+import { DuetController, DuetSession, loadDuetName } from "./DuetSession";
+import { makeProjectInviteCode } from "./DuetNetwork";
 import { DuetPrompt, duetStatusColor, duetStatusText } from "./DuetPrompt";
 import { DuetPointerOverlay, markDuetAnchor } from "./DuetPointers";
 
@@ -1277,6 +1278,7 @@ export class SongEditor {
     private readonly _duetButton: HTMLButtonElement = button({ class: "duetButton", title: "Edit this song with friends in real time" }, this._duetStatusDot, this._duetButtonLabel);
     private readonly _projects: ProjectSession = new ProjectSession(this._doc);
     private readonly _hubStatus: HTMLSpanElement = span({ class: "hubSaveStatus" });
+    private readonly _versionButton: HTMLButtonElement = button({ class: "hubVersionButton", title: "Save a copy of the song as it is now as a new project, next to this one" }, "Save version");
     private readonly _hubButton: HTMLButtonElement = button({ class: "hubNavButton", title: "Your projects and templates" },
         SVG.svg({ width: "14", height: "14", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "3", "stroke-linecap": "round", "stroke-linejoin": "round" },
             SVG.path({ d: "M15 18l-6-6 6-6" }),
@@ -1365,7 +1367,7 @@ export class SongEditor {
         this._modulatorGroup);
     public readonly _settingsArea: HTMLDivElement = div({ class: "settings-area noSelection" },
         div({ class: "version-area" },
-            div({ class: "hubNavRow" }, this._hubButton, this._hubStatus, this._accountButton),
+            div({ class: "hubNavRow" }, this._hubButton, this._hubStatus, this._versionButton, this._accountButton),
             div({ class: "songTitleRow", style: `margin: 3px 0; color: ${ColorConfig.secondaryText};` },
                 this._songTitleInputBox.input,
                 this._songLinkButton,
@@ -1609,7 +1611,8 @@ export class SongEditor {
         this._accountButton.addEventListener("pointerenter", this._prepareSignIn);
         this._accountButton.addEventListener("focus", this._prepareSignIn);
         this._accountButton.addEventListener("click", this._whenAccountButtonClicked);
-        this._projects.onChange = this._renderHubButton;
+        this._versionButton.addEventListener("click", this._saveVersion);
+        this._projects.onChange = this._whenProjectChanged;
         this._renderHubButton();
         this._duet.listen(this._renderDuetButton);
         this._renderDuetButton();
@@ -2097,7 +2100,37 @@ export class SongEditor {
         this._duetButtonLabel.textContent = duetStatusText(session) + (peopleCount > 1 ? " · " + peopleCount : "");
     }
 
+    /** Joins or leaves the session of the open shared project, see DuetController.meetIn. */
+    private _whenProjectChanged = (): void => {
+        this._renderHubButton();
+        // Not while the editor is being redrawn: leaving a session redraws it again.
+        queueMicrotask(() => {
+            const projects: ProjectSession = this._projects;
+            const shared: boolean = projects.active && !projects.readOnly && projects.place != "";
+            this._duet.meetIn(shared ? makeProjectInviteCode(projects.place, projects.projectId!) : null, loadDuetName());
+        });
+    }
+
+    private _saveVersion = async (): Promise<void> => {
+        const projects: ProjectSession = this._projects;
+        if (!projects.active || projects.readOnly) return;
+        this._versionButton.disabled = true;
+        this._versionButton.textContent = "Saving…";
+        try {
+            await saveProjectVersion(projects.user!, projects.place, projects.projectId!, this._doc.song, projects.thumbnailSource);
+            this._versionButton.textContent = "Version saved";
+        } catch (error) {
+            console.error(error);
+            this._versionButton.textContent = "Not saved";
+        }
+        window.setTimeout(() => {
+            this._versionButton.textContent = "Save version";
+            this._versionButton.disabled = false;
+        }, 2000);
+    }
+
     private _renderHubButton = (): void => {
+        this._versionButton.style.display = this._projects.active && !this._projects.readOnly ? "" : "none";
         let status: string = "";
         if (this._projects.active && this._projects.readOnly) {
             status = "View only";
@@ -2360,7 +2393,7 @@ export class SongEditor {
         const prefs: Preferences = this._doc.prefs;
         this._muteEditor.container.style.display = prefs.enableChannelMuting ? "" : "none";
         // DuetBox: loading another song stops saving to the open project.
-        this._renderHubButton();
+        this._whenProjectChanged();
         const trackBounds: DOMRect = this._trackVisibleArea.getBoundingClientRect();
         this._doc.trackVisibleBars = Math.floor((trackBounds.right - trackBounds.left - (prefs.enableChannelMuting ? 32 : 0)) / this._doc.getBarWidth());
         this._doc.trackVisibleChannels = Math.floor((trackBounds.bottom - trackBounds.top - 30) / ChannelRow.patternHeight);

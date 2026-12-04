@@ -3,7 +3,8 @@
 // DuetBox: keeps track of which song hub project is open, and saves edits to it a moment after
 // they stop. A project stays attached to the song it opened: loading another song (a new song,
 // an import, a song link, joining someone else's duet) stops saving, and undoing back to the
-// project's song resumes it.
+// project's song resumes it. Projects in shared folders are edited in a duet with everyone who has
+// them open (see DuetSession.meet), which keeps the same song, so each of them keeps saving.
 
 import { SongDocument } from "./SongDocument";
 import { ChangeSong } from "./changes";

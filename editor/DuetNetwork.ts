@@ -35,6 +35,22 @@ export function generateInviteCode(): string {
 	return code;
 }
 
+/**
+ * The code of the session everyone who opens the same shared project meets in, made from where the
+ * project is stored. Only members of the shared folder can read its project ids.
+ */
+export function makeProjectInviteCode(place: string, projectId: string): string {
+	const key: string = "project " + place + projectId;
+	let code: string = "";
+	for (let i: number = 0; i < codeLength; i++) {
+		// FNV-1a with a different start for each letter; the prime modulus mixes in all of the bits.
+		let hash: number = 2166136261 ^ i;
+		for (let j: number = 0; j < key.length; j++) hash = Math.imul(hash ^ key.charCodeAt(j), 16777619);
+		code += codeAlphabet.charAt((hash >>> 0) % codeAlphabet.length);
+	}
+	return code;
+}
+
 /** Turns whatever the user typed or pasted (a code with or without dashes, or a whole invite link) into a code, or null. */
 export function parseInviteCode(text: string): string | null {
 	const linkMatch: RegExpMatchArray | null = text.match(/[?&]duet=([^&#\s]+)/);

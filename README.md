@@ -51,6 +51,7 @@ The **Song Hub** button next to it opens the hub, a full page listing all your s
 
 - **Projects** are saved automatically about 2 seconds after you stop editing; next to the Song Hub button it shows *Saving…*, *Saved*, or *Not saved*.
   Loading a different song (a file, a link, a duet room) stops saving until you open a project again.
+  **Save version** (next to the status) saves a copy of the song as it is now as a new project in the same folder, named with the date and time; you keep editing the original.
 - The "Start a new song" strip at the top of the hub starts a new project from a blank song, the song in the editor, or one of your **templates**, which live in that strip. Its **⋯** menu edits, renames, or deletes a template. The search box finds projects and templates by name.
 - Each card's thumbnail shows pattern 1 of the first channel. To show a different pattern, right-click it in the track editor while the project is open, and confirm.
 - The **⋯** menu on a card renames, copies, deletes, pins, downloads as a `.json` file, or turns a project into a template (or back). The profile picture in the hub's corner signs out.
@@ -65,6 +66,7 @@ The **Song Hub** button next to it opens the hub, a full page listing all your s
   - **By link**: copy the folder's invite link. Anyone signed in who opens it joins the folder. **Reset link** makes a new one; people who already joined stay.
 
   The owner chooses whether each member (and people joining by link) **can edit** or **can view**. Viewers can open songs and copy them into their own projects, but can't change anything; songs they open show *View only* and aren't saved.
+  People who can edit and open the same project in a shared folder are put in a duet together automatically, and anyone who opens it later joins in. Their edits are saved to the project as usual. Leaving that duet stops it for you until you open another project.
   Only the owner can rename the folder, remove members, or delete it for everyone; other members can **Leave**. Each member chooses which of their own folders a shared folder sits in.
   Templates and the pinned project are always your own, so moving a project into a shared folder turns it back from a template and unpins it.
 - **Pinned** project: when you visit DuetBox, it opens your pinned project. Without one, it opens the hub.

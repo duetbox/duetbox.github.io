@@ -30,6 +30,8 @@ const pointerDelay: number = 40;
 const hostReconnectDelay: number = 5000;
 // If whoever should take over as host hasn't said so by then, take over ourselves.
 const hostTakeoverDelay: number = 8000;
+// Someone opening a shared project waits this long to find the people already in it before starting the session.
+const meetingDelay: number = 5000;
 
 const nameKey: string = "duetboxName";
 const adjectives: ReadonlyArray<string> = ["Bouncy", "Cosmic", "Fuzzy", "Groovy", "Jazzy", "Lofi", "Mellow", "Funky", "Snappy", "Sunny", "Swingy", "Zippy"];
@@ -190,6 +192,9 @@ export class DuetSession implements DuetHooks {
 	private _retryTimer: number | null = null;
 	private _takeoverTimer: number | null = null;
 	private _electionTimer: number | null = null;
+	private _meetingTimer: number | null = null;
+	/** For sessions in a shared project, see meet: the song identity (SongDocument.recoveryUid) of the project. */
+	private readonly _meetingSongUid: string | null;
 
 	private _sentPointer: string = "null";
 	private _pointerClient: { x: number, y: number } | null = null;
@@ -198,7 +203,7 @@ export class DuetSession implements DuetHooks {
 	private _sentBar: number = -1;
 	private _presenceTimer: number | null = null;
 
-	private constructor(doc: SongDocument, code: string, name: string, asHost: boolean) {
+	private constructor(doc: SongDocument, code: string, name: string, asHost: boolean, meeting: boolean) {
 		this._doc = doc;
 		this.code = code;
 		this.inviteLink = makeInviteLink(code);
@@ -210,6 +215,17 @@ export class DuetSession implements DuetHooks {
 
 		doc.flushPendingHistory();
 		this._lastKnown = doc.song.toBase64String();
+		this._meetingSongUid = meeting ? doc.recoveryUid : null;
+		if (meeting) {
+			this._meetingTimer = window.setTimeout(() => {
+				this._meetingTimer = null;
+				if (this._ended || this.hostId != null) return;
+				// Nobody is here yet. Host at epoch 0, below any session that someone already joined
+				// (see _receiveHello), so someone who didn't find it in time can't replace its song.
+				this._epoch = -1;
+				this._becomeHost();
+			}, meetingDelay);
+		}
 		if (asHost) this._publishVersion(this._lastKnown);
 
 		doc.duet = this;
@@ -234,11 +250,25 @@ export class DuetSession implements DuetHooks {
 	}
 
 	public static host(doc: SongDocument, code: string, name: string): DuetSession {
-		return new DuetSession(doc, code, name, true);
+		return new DuetSession(doc, code, name, true, false);
 	}
 
 	public static join(doc: SongDocument, code: string, name: string): DuetSession {
-		return new DuetSession(doc, code, name, false);
+		return new DuetSession(doc, code, name, false, false);
+	}
+
+	/**
+	 * Joins everyone who has the same shared project open, or starts the session if nobody does.
+	 * The song in the editor is the project's, so it stays the same song rather than becoming the
+	 * session's, and the session ends when another song is loaded.
+	 */
+	public static meet(doc: SongDocument, code: string, name: string): DuetSession {
+		return new DuetSession(doc, code, name, false, true);
+	}
+
+	/** Whether this is the session of a shared project, see meet. */
+	public get meeting(): boolean {
+		return this._meetingSongUid != null;
 	}
 
 	public get formattedCode(): string {
@@ -291,7 +321,7 @@ export class DuetSession implements DuetHooks {
 		window.removeEventListener("scroll", this.refreshPointer, { capture: true } as EventListenerOptions);
 		window.removeEventListener("beforeunload", this._whenUnloading);
 		window.removeEventListener("pagehide", this._whenPageHidden);
-		for (const timer of [this._broadcastTimer, this._retryTimer, this._presenceTimer, this._takeoverTimer, this._electionTimer, this._pointerTimer]) {
+		for (const timer of [this._broadcastTimer, this._retryTimer, this._presenceTimer, this._takeoverTimer, this._electionTimer, this._pointerTimer, this._meetingTimer]) {
 			if (timer != null) window.clearTimeout(timer);
 		}
 		this._doc.notifier.changed();
@@ -302,6 +332,8 @@ export class DuetSession implements DuetHooks {
 	// ---- SongDocument hooks ----
 
 	public onLocalCommit(hash: string, sequenceNumber: number): void {
+		// Another song was loaded in place of the shared project; it isn't for the people in the project.
+		if (this._meetingSongUid != null && this._doc.recoveryUid != this._meetingSongUid) this.leave();
 		if (this._ended) {
 			this._detach();
 			return;
@@ -485,7 +517,9 @@ export class DuetSession implements DuetHooks {
 				this._followHost(from, epoch);
 			}
 		} else if (peer.compatible && this.isHost && (isNew || message.needsSong)) {
-			this._sendState(from, undefined);
+			// A shared project's session that nobody else had joined yet becomes a regular one (see meet).
+			if (this._epoch == 0) this._becomeHost();
+			else this._sendState(from, undefined);
 		}
 		for (const other of this.peers.values()) other.isHost = other.id == this.hostId;
 		this._repaint();
@@ -618,7 +652,7 @@ export class DuetSession implements DuetHooks {
 				console.error("DuetBox: received a song that couldn't be loaded", error);
 				return;
 			}
-			this._applyRemoteSong(message.song, true);
+			this._applyRemoteSong(message.song, this._meetingSongUid == null);
 			// Edits made before joining belong to the old song, so they can't be undone anymore.
 			this._undoSteps.length = 0;
 		} else if (Number(message.v) < this._confirmedVersion) {
@@ -808,6 +842,8 @@ export class DuetController {
 	public pointerLocator: ((clientX: number, clientY: number) => DuetPointer | null) | null = null;
 	public onPointersChanged: (() => void) | null = null;
 	private readonly _listeners: (() => void)[] = [];
+	/** The code of the shared project's session the user left, see meetIn. */
+	private _leftMeeting: string | null = null;
 
 	constructor(private readonly _doc: SongDocument) {}
 
@@ -823,7 +859,24 @@ export class DuetController {
 		return this._attach(DuetSession.join(this._doc, code, name));
 	}
 
+	/**
+	 * Keeps the editor in the session of the open shared project, see DuetSession.meet: `code` is the
+	 * project's, or null when none is open. Duets started by hand aren't interrupted, and a project's
+	 * session the user left isn't joined again until another project is opened.
+	 */
+	public meetIn(code: string | null, name: string): void {
+		if (code != this._leftMeeting) this._leftMeeting = null;
+		const session: DuetSession | null = this.session;
+		if (session != null && (!session.meeting || session.code == code)) return;
+		if (session != null) {
+			this._end();
+			this._notify();
+		}
+		if (code != null && code != this._leftMeeting) this._attach(DuetSession.meet(this._doc, code, name));
+	}
+
 	public leave(): void {
+		if (this.session != null && this.session.meeting) this._leftMeeting = this.session.code;
 		this._end();
 		setInviteCodeInUrl(null);
 		this._notify();
@@ -846,10 +899,15 @@ export class DuetController {
 	private _attach(session: DuetSession): DuetSession {
 		this.session = session;
 		this.pendingInviteCode = null;
-		session.onChange = () => this._notify();
+		session.onChange = () => {
+			// A shared project's session ends by itself when another song is loaded.
+			if (session.ended && this.session == session) this._end();
+			this._notify();
+		};
 		session.pointerLocator = (clientX: number, clientY: number) => this.pointerLocator == null ? null : this.pointerLocator(clientX, clientY);
 		session.onPointersChanged = () => { if (this.onPointersChanged != null) this.onPointersChanged(); };
-		setInviteCodeInUrl(session.code);
+		// Reloading the page rejoins a shared project's session from the project instead.
+		if (!session.meeting) setInviteCodeInUrl(session.code);
 		this._notify();
 		return session;
 	}
